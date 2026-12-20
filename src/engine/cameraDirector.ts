@@ -57,6 +57,8 @@ export interface CameraDirectorState {
   camRange: number;
   orbitYaw: number;
   orbitPitch: number;
+  userZoom: number;
+  userZoomTarget: number;
   hiddenDriverId: RacerState | null;
 }
 
@@ -86,6 +88,8 @@ export function createCameraState(): CameraDirectorState {
     camRange: 12,
     orbitYaw: 0,
     orbitPitch: 0,
+    userZoom: 1.0,
+    userZoomTarget: 1.0,
     hiddenDriverId: null,
   };
 }
@@ -111,6 +115,8 @@ export function resetCameraState(tv: CameraDirectorState, camera: THREE.Perspect
   tv.trackX = null;
   tv.orbitYaw = 0;
   tv.orbitPitch = 0;
+  tv.userZoom = 1.0;
+  tv.userZoomTarget = 1.0;
   camera.up.set(0, 1, 0);
 }
 
@@ -255,6 +261,9 @@ export function directCameraFrame(params: {
     tv.hiddenDriverId = null;
   }
 
+  // Smooth exponential interpolation of user mouse-wheel zoom level!
+  tv.userZoom += (tv.userZoomTarget - tv.userZoom) * (1 - Math.exp(-dt * 12));
+
   const aspect = Math.max(0.28, (widthPx - leftInset - rightInset) / Math.max(1, heightPx));
 
   // =========================================================================
@@ -307,7 +316,7 @@ export function directCameraFrame(params: {
 
     const speedRatio = clamp((hero.v - 8) / 15, 0, 1);
     const boostFov = hero.boost > 0 ? 11 : hero.miniBoost > 0 ? 6 : 0;
-    const targetFov = 58 + speedRatio * 8 + boostFov;
+    const targetFov = clamp((58 + speedRatio * 8 + boostFov) * tv.userZoom, 38, 86);
     camera.fov += (targetFov - camera.fov) * (1 - Math.exp(-dt * 10));
     camera.updateProjectionMatrix();
 
@@ -450,10 +459,10 @@ export function directCameraFrame(params: {
     up = 1.02;
   }
 
-  // TRUE CURVED-TRACK ORIENTATION + User Left-Click Drag 360° Free Orbit!
+  // TRUE CURVED-TRACK ORIENTATION + User Left-Click Drag 360° Free Orbit + Mouse-Wheel Zoom!
   const theta = angle + trackYaw(course, s) + tv.orbitYaw;
   const effLift = clamp(lift + tv.orbitPitch, 0.08, 0.94);
-  const h = Math.max(span, minimum / aspect);
+  const h = Math.max(span, minimum / aspect) * tv.userZoom;
   tv.camRange = h;
   const dist = h / (2 * Math.tan((camera.fov * PI) / 360));
   const flat = dist * Math.sqrt(Math.max(0.01, 1 - effLift * effLift));
@@ -462,7 +471,7 @@ export function directCameraFrame(params: {
   tv.eye.set(tv.aim.x + sin(theta) * flat, tv.aim.y + effLift * dist, tv.aim.z + cos(theta) * flat);
 
   const ground = trackHeight(course, s, lane);
-  tv.eye.y = Math.max(tv.eye.y, ground + 1.85);
+  tv.eye.y = Math.max(tv.eye.y, ground + 1.55);
 
   if (!reduceMotion && impactShakeLeft > 0) {
     const k = impactShakeLeft * 0.3;
@@ -470,7 +479,8 @@ export function directCameraFrame(params: {
     tv.eye.y += (Math.random() - 0.5) * k;
   }
 
-  const userOrbiting = Math.abs(tv.orbitYaw) > 0.001 || Math.abs(tv.orbitPitch) > 0.001;
+  const userOrbiting =
+    Math.abs(tv.orbitYaw) > 0.001 || Math.abs(tv.orbitPitch) > 0.001 || Math.abs(tv.userZoom - tv.userZoomTarget) > 0.004;
   if (cut || !tv.initial || spot !== null) {
     camera.position.copy(tv.eye);
     tv.look.copy(tv.aim);

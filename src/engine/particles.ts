@@ -187,6 +187,32 @@ export class ParticleSystem {
     }
   }
 
+  // Glacial Ice-Spray / Frost Shards kicking up during slippery ice drifts!
+  public emitIceSpray(pos: THREE.Vector3, dirX: number, dirZ: number, count = 3) {
+    if (this.pool.length > 260) return;
+    for (let i = 0; i < count; i++) {
+      const isShard = i % 2 === 0;
+      const mat = this.getMat(isShard ? '#d8f8ff' : '#8ce8ff', true).clone();
+      mat.opacity = isShard ? 0.85 : 0.42;
+      const mesh = new THREE.Mesh(isShard ? this.sparkGeo : this.smokeGeo, mat);
+      mesh.position.copy(pos);
+      const maxLife = isShard ? 0.24 + Math.random() * 0.16 : 0.34 + Math.random() * 0.22;
+      this.group.add(mesh);
+      this.pool.push({
+        mesh,
+        vx: dirX * (2.4 + Math.random() * 2.8) + (Math.random() - 0.5) * 1.8,
+        vy: 1.2 + Math.random() * 2.1,
+        vz: dirZ * (2.2 + Math.random() * 2.4) + (Math.random() - 0.5) * 1.5,
+        life: maxLife,
+        maxLife,
+        gravity: isShard ? 14 : 3.5,
+        spin: (Math.random() - 0.5) * 16,
+        baseScale: isShard ? 0.65 + Math.random() * 0.45 : 0.48 + Math.random() * 0.45,
+        kind: isShard ? 'spark' : 'smoke',
+      });
+    }
+  }
+
   public update(dt: number) {
     for (let i = this.pool.length - 1; i >= 0; i--) {
       const p = this.pool[i];

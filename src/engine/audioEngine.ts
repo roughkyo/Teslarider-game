@@ -8,13 +8,17 @@ export interface AudioConfig {
   recordSound: boolean;
 }
 
-// Lightweight SFX preloaded immediately
+// Lightweight SFX & Fun Korean Cartoon Reaction Voices preloaded immediately!
 const SFX_CLIP_FILES: Record<string, string> = {
   finish: '/audio/sfx-finish.mp3',
   pass: '/audio/px-pass.mp3',
   boom: '/audio/px-boom.mp3',
   sfxTurbo: '/audio/px-sfx-turbo.mp3',
   sfxZap: '/audio/px-sfx-zap.mp3',
+  voiceEoiku: '/audio/voice-eoiku.wav',
+  voiceDdeuat: '/audio/voice-ddeuat.wav',
+  voiceHing: '/audio/voice-hing.wav',
+  voiceUwa: '/audio/voice-uwa.wav',
 };
 
 // 6 Studio-Grade Beat-Driven Pixabay Racing BGM Tracks (lazy-loaded & cached per map!)
@@ -176,12 +180,13 @@ export class AudioEngine {
   private musicPlayGen = 0;
   private lastSfxAt = new Map<string, number>();
   private lastGlobalSfxMs = 0;
+  private lastVoiceMs = 0;
 
   public config: AudioConfig = {
     enabled: true,
     musicStyle: 'trailer',
-    musicVol: 72,
-    fxVol: 76,
+    musicVol: 68,
+    fxVol: 92,
     recordSound: true,
   };
 
@@ -270,8 +275,9 @@ export class AudioEngine {
     if (!this.ctx || !this.masterGain || !this.musicGain || !this.fxGain) return;
     const now = this.ctx.currentTime;
     this.masterGain.gain.setTargetAtTime(this.config.enabled ? 1 : 0, now, 0.02);
-    this.musicGain.gain.setTargetAtTime((this.config.musicVol / 100) * 0.82, now, 0.03);
-    this.fxGain.gain.setTargetAtTime((this.config.fxVol / 100) * 0.76, now, 0.02);
+    this.musicGain.gain.setTargetAtTime((this.config.musicVol / 100) * 0.78, now, 0.03);
+    // Boosted SFX gain 1.5x louder & punchier!
+    this.fxGain.gain.setTargetAtTime((this.config.fxVol / 100) * 1.18, now, 0.02);
   }
 
   private duck(depth = 0.62, hold = 0.2) {
@@ -453,105 +459,166 @@ export class AudioEngine {
     this.lastGlobalSfxMs = nowMs;
 
     const t = ctx.currentTime;
-    const vol = Math.min(1.0, Math.max(0.18, intensity)) * 0.82;
+    // 1.5x louder SFX punch!
+    const vol = Math.min(1.45, Math.max(0.28, intensity * 1.24));
+
+    const playFunVoice = (key: 'voiceEoiku' | 'voiceDdeuat' | 'voiceHing' | 'voiceUwa', prob = 0.72) => {
+      if (nowMs - this.lastVoiceMs < 2200 || Math.random() > prob) return;
+      const rate = 0.94 + Math.random() * 0.14;
+      if (this.playBuffer(key, 1.15, rate)) {
+        this.lastVoiceMs = nowMs;
+      }
+    };
 
     switch (kind) {
       case 'boost':
       case 'miniBoost': {
         this.duck(0.66, 0.22);
-        if (!this.playBuffer('sfxTurbo', 0.64 * vol, kind === 'boost' ? 1.0 : 1.22)) {
-          this.playBuffer('pass', 0.58 * vol, kind === 'boost' ? 1.05 : 1.3);
+        if (!this.playBuffer('sfxTurbo', 0.82 * vol, kind === 'boost' ? 1.0 : 1.22)) {
+          this.playBuffer('pass', 0.72 * vol, kind === 'boost' ? 1.05 : 1.3);
         }
-        this.synthNote(this.fxGain, t, 260, 0.3, 0.2 * vol, 'sawtooth', kind === 'boost' ? 900 : 660, 2300);
+        this.synthNote(this.fxGain, t, 260, 0.3, 0.26 * vol, 'sawtooth', kind === 'boost' ? 900 : 660, 2300);
+        if (kind === 'boost' && isHero) playFunVoice('voiceUwa', 0.55);
         break;
       }
       case 'drift': {
-        this.synthNoise(t, 0.14, 0.08 * vol, 1400, 2900, this.fxGain);
-        this.synthNote(this.fxGain, t, 360, 0.12, 0.05 * vol, 'triangle', 430, 1200);
+        this.synthNoise(t, 0.14, 0.11 * vol, 1400, 2900, this.fxGain);
+        this.synthNote(this.fxGain, t, 360, 0.12, 0.07 * vol, 'triangle', 430, 1200);
         break;
       }
       case 'wallHit': {
         this.duck(0.7, 0.18);
-        this.synthKick(t, 0.4 * vol);
-        this.synthNote(this.fxGain, t, 210, 0.13, 0.2 * vol, 'triangle', 88, 900);
+        this.synthKick(t, 0.54 * vol);
+        this.synthNote(this.fxGain, t, 210, 0.13, 0.28 * vol, 'triangle', 88, 900);
+        if (isHero) playFunVoice('voiceEoiku', 0.68);
         break;
       }
       case 'wallScrape': {
-        this.synthNote(this.fxGain, t, 260, 0.08, 0.12 * vol, 'sine', 165, 800);
+        this.synthNote(this.fxGain, t, 260, 0.08, 0.18 * vol, 'sine', 165, 800);
         break;
       }
       case 'crashHeavy': {
         this.duck(0.58, 0.22);
-        this.playBuffer('boom', 0.66 * vol, 1.12);
-        this.synthKick(t, 0.48 * vol);
-        this.synthNote(this.fxGain, t, 310, 0.14, 0.22 * vol, 'triangle', 125, 1100);
-        this.synthNote(this.fxGain, t + 0.03, 520, 0.11, 0.13 * vol, 'sine', 240);
+        this.playBuffer('boom', 0.85 * vol, 1.12);
+        this.synthKick(t, 0.62 * vol);
+        this.synthNote(this.fxGain, t, 310, 0.14, 0.3 * vol, 'triangle', 125, 1100);
+        this.synthNote(this.fxGain, t + 0.03, 520, 0.11, 0.18 * vol, 'sine', 240);
+        if (isHero) playFunVoice('voiceDdeuat', 0.82);
         break;
       }
       case 'pinBounce': {
-        this.synthNote(this.fxGain, t, 760, 0.12, 0.25 * vol, 'triangle', 1100);
+        this.synthNote(this.fxGain, t, 760, 0.12, 0.34 * vol, 'triangle', 1100);
+        if (isHero) playFunVoice('voiceEoiku', 0.65);
         break;
       }
       case 'bodyBump': {
-        this.synthKick(t, 0.3 * vol);
+        this.synthKick(t, 0.45 * vol);
+        this.synthNote(this.fxGain, t, 185, 0.09, 0.22 * vol, 'triangle', 92);
+        if (isHero) playFunVoice('voiceEoiku', 0.42);
         break;
       }
       case 'puncture': {
-        this.synthNote(this.fxGain, t, 460, 0.08, 0.3 * vol, 'sawtooth', 110);
-        this.synthNoise(t + 0.02, 0.24, 0.24 * vol, 2400, 9000, this.fxGain);
+        this.synthNote(this.fxGain, t, 460, 0.08, 0.42 * vol, 'sawtooth', 110);
+        this.synthNoise(t + 0.02, 0.24, 0.34 * vol, 2400, 9000, this.fxGain);
+        if (isHero) playFunVoice('voiceHing', 0.9);
         break;
       }
       case 'reverse': {
         this.duck(0.62, 0.22);
-        this.synthNote(this.fxGain, t, 540, 0.11, 0.25 * vol, 'square', 410);
-        this.synthNote(this.fxGain, t + 0.13, 410, 0.14, 0.25 * vol, 'square', 280);
+        this.synthNote(this.fxGain, t, 540, 0.11, 0.34 * vol, 'square', 410);
+        this.synthNote(this.fxGain, t + 0.13, 410, 0.14, 0.34 * vol, 'square', 280);
+        if (isHero) playFunVoice('voiceDdeuat', 0.85);
         break;
       }
       case 'banana': {
-        this.synthNote(this.fxGain, t, 680, 0.14, 0.25 * vol, 'sine', 1280);
-        this.synthNote(this.fxGain, t + 0.14, 1280, 0.18, 0.23 * vol, 'sine', 340);
+        this.synthNote(this.fxGain, t, 680, 0.14, 0.36 * vol, 'sine', 1280);
+        this.synthNote(this.fxGain, t + 0.14, 1280, 0.18, 0.32 * vol, 'sine', 340);
+        if (isHero) playFunVoice('voiceEoiku', 0.92);
         break;
       }
       case 'electric': {
         this.duck(0.58, 0.24);
-        this.playBuffer('sfxZap', 0.66 * vol, 1.0);
-        this.synthNote(this.fxGain, t, 1400, 0.09, 0.18 * vol, 'sawtooth', 420);
+        this.playBuffer('sfxZap', 0.86 * vol, 1.0);
+        this.synthNote(this.fxGain, t, 1400, 0.09, 0.25 * vol, 'sawtooth', 420);
+        if (isHero) playFunVoice('voiceDdeuat', 0.85);
         break;
       }
       case 'brake': {
-        this.synthNote(this.fxGain, t, 300, 0.2, 0.2 * vol, 'sawtooth', 120, 850);
+        this.synthNote(this.fxGain, t, 300, 0.2, 0.3 * vol, 'sawtooth', 120, 850);
+        if (isHero) playFunVoice('voiceHing', 0.78);
         break;
       }
       case 'jump': {
-        this.synthKick(t, 0.4 * vol);
-        this.synthNoise(t, 0.4, 0.32 * vol, 1600, 7800, this.fxGain);
-        this.synthNote(this.fxGain, t, 220, 0.3, 0.2 * vol, 'sawtooth', 760, 2200);
+        this.synthKick(t, 0.54 * vol);
+        this.synthNoise(t, 0.4, 0.42 * vol, 1600, 7800, this.fxGain);
+        this.synthNote(this.fxGain, t, 220, 0.3, 0.28 * vol, 'sawtooth', 760, 2200);
+        if (isHero) playFunVoice('voiceUwa', 0.72);
         break;
       }
       case 'roster': {
         this.duck(0.6, 0.26);
-        this.playBuffer('pass', 0.66 * vol, 1.25);
-        this.synthNote(this.fxGain, t, 440, 0.15, 0.22 * vol, 'triangle', 880);
+        this.playBuffer('pass', 0.85 * vol, 1.25);
+        this.synthNote(this.fxGain, t, 440, 0.15, 0.3 * vol, 'triangle', 880);
+        if (isHero) playFunVoice('voiceUwa', 0.75);
         break;
       }
       case 'shield': {
-        this.synthNote(this.fxGain, t, 620, 0.2, 0.25 * vol, 'sine', 1240);
+        this.synthNote(this.fxGain, t, 620, 0.2, 0.34 * vol, 'sine', 1240);
+        if (isHero) playFunVoice('voiceUwa', 0.65);
         break;
       }
       case 'warning': {
-        this.synthNote(this.fxGain, t, 960, 0.09, 0.22 * vol, 'square', 960);
-        this.synthNote(this.fxGain, t + 0.13, 960, 0.09, 0.22 * vol, 'square', 960);
+        this.synthNote(this.fxGain, t, 960, 0.09, 0.32 * vol, 'square', 960);
+        this.synthNote(this.fxGain, t + 0.13, 960, 0.09, 0.32 * vol, 'square', 960);
         break;
       }
       case 'pass': {
-        this.playBuffer('pass', 0.54 * vol, 1.0);
+        this.playBuffer('pass', 0.72 * vol, 1.0);
         break;
       }
       case 'duel': {
-        this.playBuffer('boom', 0.6 * vol, 1.15);
+        this.playBuffer('boom', 0.78 * vol, 1.15);
         break;
       }
     }
+  }
+
+  // Crisp Referee Pea-Whistle (called ALWAYS when the entire race finishes!)
+  public playEndWhistle() {
+    const ctx = this.unlock();
+    if (!ctx || !this.fxGain || !this.config.enabled || this.config.fxVol <= 0) return;
+    const t = ctx.currentTime;
+    // Double referee whistle: short crisp chirp + long celebratory trill!
+    const playBlast = (start: number, dur: number) => {
+      const osc = ctx.createOscillator();
+      const lfo = ctx.createOscillator();
+      const lfoGain = ctx.createGain();
+      const g = ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(2860, start);
+      osc.frequency.linearRampToValueAtTime(2980, start + dur * 0.4);
+      osc.frequency.linearRampToValueAtTime(2780, start + dur);
+      // Signature referee pea-trill FM modulation (36 Hz)
+      lfo.type = 'sine';
+      lfo.frequency.value = 36;
+      lfoGain.gain.value = 135;
+      lfo.connect(lfoGain);
+      lfoGain.connect(osc.frequency);
+      g.gain.setValueAtTime(0.001, start);
+      g.gain.linearRampToValueAtTime(0.55, start + 0.02);
+      g.gain.setValueAtTime(0.52, start + dur - 0.05);
+      g.gain.exponentialRampToValueAtTime(0.001, start + dur);
+      osc.connect(g);
+      g.connect(this.fxGain!);
+      osc.start(start);
+      lfo.start(start);
+      osc.stop(start + dur + 0.02);
+      lfo.stop(start + dur + 0.02);
+      // Breath air hiss layer for realistic referee whistle
+      this.synthNoise(start, dur, 0.16, 2200, 4400, this.fxGain!);
+    };
+    playBlast(t, 0.22);
+    playBlast(t + 0.30, 0.72);
   }
 
   public playFinishCelebration(stopMusic = true) {

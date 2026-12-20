@@ -141,6 +141,19 @@ export default function TeslariderApp() {
     engineRef.current?.setMapCanvas(mapRef.current);
   }, [mapExpanded, garageOpen]);
 
+  // Mouse-wheel smooth zoom in / zoom out on 3D race canvas (passive: false to prevent page scroll!)
+  useEffect(() => {
+    const el = worldRef.current;
+    if (!el) return;
+    const onWheel = (e: WheelEvent) => {
+      if (garageOpen) return;
+      e.preventDefault();
+      engineRef.current?.zoomCameraView(e.deltaY);
+    };
+    el.addEventListener('wheel', onWheel, { passive: false });
+    return () => el.removeEventListener('wheel', onWheel);
+  }, [garageOpen]);
+
   useEffect(() => {
     if (!parsed.error && parsed.labels.length) {
       engineRef.current?.setRoster(parsed.labels);
@@ -637,6 +650,8 @@ export default function TeslariderApp() {
           setGarageDriverIdx(next);
         }}
         onDrag={(dx, dy) => engineRef.current?.rotateGarage(dx, dy)}
+        onZoom={(deltaY) => engineRef.current?.zoomGarage(deltaY)}
+        onResetView={() => engineRef.current?.resetGarageView()}
       />
 
       {/* Finish Results Modal */}

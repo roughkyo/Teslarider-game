@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useRef } from 'react';
+import React, { useEffect, useRef } from 'react';
 import { ChevronLeft, ChevronRight, X } from 'lucide-react';
 import { DRIVERS } from '@/engine/tracks';
 
@@ -10,10 +10,26 @@ interface GarageModalProps {
   onClose: () => void;
   onStep: (dir: number) => void;
   onDrag: (dx: number, dy: number) => void;
+  onZoom: (deltaY: number) => void;
+  onResetView: () => void;
 }
 
-export default function GarageModal({ open, driverIndex, onClose, onStep, onDrag }: GarageModalProps) {
+export default function GarageModal({ open, driverIndex, onClose, onStep, onDrag, onZoom, onResetView }: GarageModalProps) {
   const dragRef = useRef<{ x: number; y: number } | null>(null);
+  const stageRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    const el = stageRef.current;
+    if (!el) return;
+    const handleWheel = (e: WheelEvent) => {
+      e.preventDefault();
+      onZoom(e.deltaY);
+    };
+    el.addEventListener('wheel', handleWheel, { passive: false });
+    return () => el.removeEventListener('wheel', handleWheel);
+  }, [open, onZoom]);
+
   if (!open) return null;
 
   const driver = DRIVERS[driverIndex];
@@ -26,7 +42,7 @@ export default function GarageModal({ open, driverIndex, onClose, onStep, onDrag
             TESLARIDER <span style={{ color: '#ffdb4d' }}>GT</span>
           </strong>
           <div style={{ color: '#53f6e2', fontSize: 13, fontWeight: 800, marginTop: 4 }}>
-            테슬라 사이버 에어로 섀시 · 8종 개별 3D 드라이버 · {driver.finishName}
+            블렌더 PBR 로드스터 · 픽사풍 32종 3D 드라이버 ({driverIndex + 1}/32) · {driver.finishName}
           </div>
         </div>
         <button className="ghost" style={{ pointerEvents: 'auto' }} onClick={onClose}>
@@ -35,6 +51,7 @@ export default function GarageModal({ open, driverIndex, onClose, onStep, onDrag
       </div>
 
       <div
+        ref={stageRef}
         className="garage-drag"
         onPointerDown={(e) => {
           (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
@@ -48,6 +65,7 @@ export default function GarageModal({ open, driverIndex, onClose, onStep, onDrag
         onPointerUp={() => {
           dragRef.current = null;
         }}
+        onDoubleClick={onResetView}
       />
 
       <div className="garage-foot">
@@ -73,7 +91,7 @@ export default function GarageModal({ open, driverIndex, onClose, onStep, onDrag
             <ChevronRight size={20} />
           </button>
         </div>
-        <span className="small">드래그해서 업그레이드된 테슬라이더 GT 카트를 360° 돌려 보세요</span>
+        <span className="small">드래그로 360° 회전 · 마우스 휠로 줌인/줌아웃 · 더블클릭 초기화</span>
       </div>
     </div>
   );

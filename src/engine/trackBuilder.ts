@@ -1,5 +1,6 @@
 import * as THREE from 'three';
-import type { CourseConfig, ObstacleEntity, PadEntity, PadType } from '@/types/game';
+import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
+import type { CourseConfig, ObstacleEntity, PadEntity, PadType, TrackCollider } from '@/types/game';
 import {
   LENGTH,
   WALL_RADIUS,
@@ -12,7 +13,7 @@ import {
   trackWidth,
   trackYaw,
 } from './tracks';
-import { SHARED_GEO, addGroup, addMesh, getMaterial, makeCanvasTexture } from './geometry';
+import { SHARED_GEO, addGroup, addMesh, getMaterial, getStudioEnvMap, makeCanvasTexture } from './geometry';
 
 const { PI } = Math;
 
@@ -24,11 +25,131 @@ export const ROTOR_SPECS: Record<'S' | 'M' | 'L', [number, number, string]> = {
 
 export const GATE_AT = 41.6;
 
+export interface OccluderEntry {
+  group: THREE.Object3D;
+  meshes: THREE.Mesh[];
+  materials: THREE.Material[];
+  opacity: number;
+}
+
 export interface BuiltTrackResult {
   obstacles: ObstacleEntity[];
   pads: PadEntity[];
   gate: THREE.Group;
+  colliders: TrackCollider[];
+  occluders: OccluderEntry[];
   ownedResources: { dispose: () => void }[];
+}
+
+// =========================================================================
+// BLENDER 5.3.0 PBR 3D OBSTACLE GLB CACHE & ASYNC UPGRADER
+// =========================================================================
+type BlenderObsKey = 'rotor' | 'bumper' | 'pin' | 'reverse' | 'tack' | 'gate' | 'banana';
+interface PendingObsUpgrade {
+  key: BlenderObsKey;
+  holder: THREE.Group;
+  reach?: number;
+  radius?: number;
+  tintColor?: string;
+}
+
+const OBS_GLB_PATHS: Record<BlenderObsKey, string> = {
+  rotor: '/assets/obstacles/obs-rotor.glb',
+  bumper: '/assets/obstacles/obs-bumper.glb',
+  pin: '/assets/obstacles/obs-pin.glb',
+  reverse: '/assets/obstacles/obs-reverse.glb',
+  tack: '/assets/obstacles/obs-tack.glb',
+  gate: '/assets/obstacles/obs-gate.glb',
+  banana: '/assets/obstacles/obs-banana.glb',
+};
+
+let obsLoadStarted = false;
+const obsProtos: Partial<Record<BlenderObsKey, THREE.Group>> = {};
+const pendingObsUpgrades = new Set<PendingObsUpgrade>();
+
+function applyBlenderObstacle(entry: PendingObsUpgrade) {
+  const proto = obsProtos[entry.key];
+  if (!proto || !entry.holder.parent) return;
+  const env = getStudioEnvMap();
+  entry.holder.clear();
+  const clone = proto.clone(true);
+  clone.traverse((child) => {
+    if ((child as THREE.Mesh).isMesh) {
+      const mesh = child as THREE.Mesh;
+      const mat = mesh.material as THREE.MeshStandardMaterial | undefined;
+      if (mat && 'envMap' in mat) {
+        if (entry.tintColor && (mat.name.startsWith('BumperNeon') || mat.name.startsWith('RotorPlasma'))) {
+          const tinted = mat.clone();
+          tinted.color.set(entry.tintColor);
+          tinted.emissive.set(entry.tintColor);
+          tinted.envMap = env;
+          tinted.envMapIntensity = 1.2;
+          mesh.material = tinted;
+        } else if (!mat.envMap) {
+          mat.envMap = env;
+          mat.envMapIntensity = 1.25;
+          mat.needsUpdate = true;
+        }
+        if (mat.name.startsWith('RevGlass')) {
+          mat.transparent = true;
+          mat.opacity = 0.72;
+          mat.depthWrite = false;
+        }
+      }
+      mesh.castShadow = true;
+      mesh.receiveShadow = true;
+    }
+  });
+
+  if (entry.key === 'rotor') {
+    const arm = clone.getObjectByName('Rotor_Arm_Unit');
+    if (arm && entry.reach) {
+      arm.scale.x = entry.reach;
+      entry.holder.userData.rotorBar = arm;
+    }
+  } else if (entry.key === 'bumper' && entry.radius) {
+    clone.scale.set(entry.radius, 1.0, entry.radius);
+  } else if (entry.key === 'banana') {
+    clone.scale.setScalar(0.95);
+    entry.holder.userData.spinItem = clone;
+  }
+  entry.holder.add(clone);
+}
+
+function startLoadingBlenderObstacles() {
+  if (obsLoadStarted || typeof window === 'undefined') return;
+  obsLoadStarted = true;
+  const loader = new GLTFLoader();
+  (Object.keys(OBS_GLB_PATHS) as BlenderObsKey[]).forEach((key) => {
+    loader
+      .loadAsync(OBS_GLB_PATHS[key])
+      .then((gltf) => {
+        obsProtos[key] = gltf.scene;
+        for (const item of Array.from(pendingObsUpgrades)) {
+          if (!item.holder.parent) {
+            pendingObsUpgrades.delete(item);
+            continue;
+          }
+          if (item.key === key) {
+            applyBlenderObstacle(item);
+            pendingObsUpgrades.delete(item);
+          }
+        }
+      })
+      .catch((err) => console.warn(`Obstacle GLB ${key} failed:`, err));
+  });
+}
+
+function mountBlenderObstacle(entry: PendingObsUpgrade) {
+  startLoadingBlenderObstacles();
+  if (obsProtos[entry.key]) {
+    applyBlenderObstacle(entry);
+  } else {
+    for (const old of Array.from(pendingObsUpgrades)) {
+      if (!old.holder.parent) pendingObsUpgrades.delete(old);
+    }
+    pendingObsUpgrades.add(entry);
+  }
 }
 
 export function buildCourseTrack(
@@ -42,9 +163,30 @@ export function buildCourseTrack(
   trackGroup.clear();
 
   const owned: { dispose: () => void }[] = [];
+  const colliders: TrackCollider[] = [];
+  const occluders: OccluderEntry[] = [];
   const keep = <T extends { dispose: () => void }>(item: T): T => {
     owned.push(item);
     return item;
+  };
+  const registerOccluder = (group: THREE.Object3D) => {
+    const meshes: THREE.Mesh[] = [];
+    const materials: THREE.Material[] = [];
+    group.traverse((child) => {
+      if ((child as THREE.Mesh).isMesh) {
+        const mesh = child as THREE.Mesh;
+        const src = mesh.material;
+        if (src && !Array.isArray(src)) {
+          const cloned = keep(src.clone());
+          mesh.material = cloned;
+          materials.push(cloned);
+        }
+        meshes.push(mesh);
+      }
+    });
+    if (meshes.length) {
+      occluders.push({ group, meshes, materials, opacity: 1 });
+    }
   };
   const decal = (t: THREE.Texture) =>
     keep(new THREE.MeshBasicMaterial({ map: keep(t), transparent: true, polygonOffset: true, polygonOffsetFactor: -2 }));
@@ -140,45 +282,93 @@ export function buildCourseTrack(
   };
 
   // =========================================================================
-  // 2. HIGH-RESOLUTION F1 CIRCUIT TARMAC (512x512) WITH RUBBER GROOVE & FIA LINES
+  // 2. HIGH-RESOLUTION F1 CIRCUIT TARMAC OR GLACIAL ICE-SHEET SURFACE (512x512)
   // =========================================================================
+  const isIceTheme = course.theme === 'ice';
   const asphaltTex = keep(
     makeCanvasTexture(512, 512, (c, w, h) => {
-      // Base deep F1 circuit tarmac
-      c.fillStyle = course.theme === 'ice' ? '#4c6d85' : course.theme === 'desert' ? '#493c35' : '#262b33';
-      c.fillRect(0, 0, w, h);
+      if (isIceTheme) {
+        // Glossy Glacial Ice-Sheet Road Texture (crystalline aqua gradient + ice cracks + frost sheen!)
+        const bg = c.createLinearGradient(0, 0, w, 0);
+        bg.addColorStop(0, '#5fb8e2');
+        bg.addColorStop(0.24, '#8de0ff');
+        bg.addColorStop(0.5, '#b8f2ff');
+        bg.addColorStop(0.76, '#8de0ff');
+        bg.addColorStop(1, '#5fb8e2');
+        c.fillStyle = bg;
+        c.fillRect(0, 0, w, h);
 
-      // Realistic asphalt aggregate grain noise
-      for (let i = 0; i < 4200; i++) {
-        const shade = Math.random() > 0.5 ? 'rgba(255,255,255,0.045)' : 'rgba(0,0,0,0.09)';
-        c.fillStyle = shade;
-        c.fillRect(Math.random() * w, Math.random() * h, 2, 2 + Math.random() * 5);
-      }
+        // Shimmering crystalline frost grain & frozen air bubbles
+        for (let i = 0; i < 2600; i++) {
+          c.fillStyle = Math.random() > 0.45 ? 'rgba(255,255,255,0.22)' : 'rgba(25,115,165,0.12)';
+          c.fillRect(Math.random() * w, Math.random() * h, 2 + Math.random() * 4, 2 + Math.random() * 8);
+        }
 
-      // Subtle weathered asphalt seams
-      c.strokeStyle = 'rgba(0,0,0,0.16)';
-      c.lineWidth = 2;
-      c.beginPath();
-      c.moveTo(w * 0.33, 0); c.lineTo(w * 0.33, h);
-      c.moveTo(w * 0.67, 0); c.lineTo(w * 0.67, h);
-      c.stroke();
+        // Translucent Ice-Sheet Specular Glint Bands & Skate/Slide Tire Scratches!
+        for (let i = 0; i < 42; i++) {
+          c.strokeStyle = i % 2 === 0 ? 'rgba(255,255,255,0.48)' : 'rgba(22,98,148,0.28)';
+          c.lineWidth = i % 3 === 0 ? 2.6 : 1.4;
+          const x0 = 40 + Math.random() * (w - 80);
+          const y0 = Math.random() * h;
+          c.beginPath();
+          c.moveTo(x0, y0);
+          c.lineTo(x0 + (Math.random() - 0.5) * 95, y0 + 28 + Math.random() * 85);
+          c.lineTo(x0 + (Math.random() - 0.5) * 140, y0 + 68 + Math.random() * 95);
+          c.stroke();
+        }
 
-      // Dark Rubberized F1 Racing-Line Tire Grooves (two realistic parallel dark rubber bands!)
-      const drawGroove = (cx: number, widthPx: number) => {
-        const gr = c.createLinearGradient(cx - widthPx, 0, cx + widthPx, 0);
-        gr.addColorStop(0, 'rgba(8,10,14,0)');
-        gr.addColorStop(0.5, 'rgba(8,10,14,0.34)');
-        gr.addColorStop(1, 'rgba(8,10,14,0)');
-        c.fillStyle = gr;
-        c.fillRect(cx - widthPx, 0, widthPx * 2, h);
-      };
-      drawGroove(w * 0.36, 48);
-      drawGroove(w * 0.64, 48);
+        // Curved icy drift-skid white frost grooves
+        for (const cx of [w * 0.34, w * 0.66]) {
+          const gr = c.createLinearGradient(cx - 42, 0, cx + 42, 0);
+          gr.addColorStop(0, 'rgba(255,255,255,0)');
+          gr.addColorStop(0.5, 'rgba(255,255,255,0.38)');
+          gr.addColorStop(1, 'rgba(255,255,255,0)');
+          c.fillStyle = gr;
+          c.fillRect(cx - 42, 0, 84, h);
+        }
 
-      // Subtle F1 center guide ticks
-      c.fillStyle = 'rgba(255,255,255,0.15)';
-      for (let y = 16; y < h; y += 64) {
-        c.fillRect(w * 0.495, y, w * 0.01, 28);
+        // Icy translucent center ticks
+        c.fillStyle = 'rgba(255,255,255,0.45)';
+        for (let y = 16; y < h; y += 64) {
+          c.fillRect(w * 0.494, y, w * 0.012, 26);
+        }
+      } else {
+        // Base deep F1 circuit tarmac
+        c.fillStyle = course.theme === 'desert' ? '#493c35' : '#262b33';
+        c.fillRect(0, 0, w, h);
+
+        // Realistic asphalt aggregate grain noise
+        for (let i = 0; i < 4200; i++) {
+          const shade = Math.random() > 0.5 ? 'rgba(255,255,255,0.045)' : 'rgba(0,0,0,0.09)';
+          c.fillStyle = shade;
+          c.fillRect(Math.random() * w, Math.random() * h, 2, 2 + Math.random() * 5);
+        }
+
+        // Subtle weathered asphalt seams
+        c.strokeStyle = 'rgba(0,0,0,0.16)';
+        c.lineWidth = 2;
+        c.beginPath();
+        c.moveTo(w * 0.33, 0); c.lineTo(w * 0.33, h);
+        c.moveTo(w * 0.67, 0); c.lineTo(w * 0.67, h);
+        c.stroke();
+
+        // Dark Rubberized F1 Racing-Line Tire Grooves (two realistic parallel dark rubber bands!)
+        const drawGroove = (cx: number, widthPx: number) => {
+          const gr = c.createLinearGradient(cx - widthPx, 0, cx + widthPx, 0);
+          gr.addColorStop(0, 'rgba(8,10,14,0)');
+          gr.addColorStop(0.5, 'rgba(8,10,14,0.34)');
+          gr.addColorStop(1, 'rgba(8,10,14,0)');
+          c.fillStyle = gr;
+          c.fillRect(cx - widthPx, 0, widthPx * 2, h);
+        };
+        drawGroove(w * 0.36, 48);
+        drawGroove(w * 0.64, 48);
+
+        // Subtle F1 center guide ticks
+        c.fillStyle = 'rgba(255,255,255,0.15)';
+        for (let y = 16; y < h; y += 64) {
+          c.fillRect(w * 0.495, y, w * 0.01, 28);
+        }
       }
 
       // Crisp FIA Solid White Track-Limit Edge Lines (inset inside the rumble curbs!)
@@ -186,14 +376,13 @@ export function buildCourseTrack(
       c.fillRect(28, 0, 10, h);
       c.fillRect(w - 38, 0, 10, h);
 
-      // Serrated FIA Rumble Curbs (High-contrast red/white or themed apex strips!)
+      // Serrated FIA Rumble Curbs (High-contrast red/white or icy blue/snow apex strips!)
       const curbStep = 64;
       for (let row = 0; row < h / curbStep; row++) {
         c.fillStyle = row % 2 === 0 ? course.curbA : course.curbB;
         c.fillRect(0, row * curbStep, 26, curbStep);
         c.fillRect(w - 26, row * curbStep, 26, curbStep);
-        // Subtle 3D bevel shadow between curb blocks
-        c.fillStyle = 'rgba(0,0,0,0.28)';
+        c.fillStyle = 'rgba(0,0,0,0.22)';
         c.fillRect(0, row * curbStep, 26, 4);
         c.fillRect(w - 26, row * curbStep, 26, 4);
       }
@@ -204,12 +393,23 @@ export function buildCourseTrack(
   asphaltTex.anisotropy = 8;
 
   const asphaltMat = keep(
-    new THREE.MeshStandardMaterial({
-      map: asphaltTex,
-      roughness: course.theme === 'ice' ? 0.2 : 0.62,
-      metalness: course.theme === 'ice' ? 0.22 : 0.08,
-      side: THREE.DoubleSide,
-    }),
+    isIceTheme
+      ? new THREE.MeshPhysicalMaterial({
+          map: asphaltTex,
+          roughness: 0.08,
+          metalness: 0.14,
+          clearcoat: 1.0,
+          clearcoatRoughness: 0.05,
+          envMap: getStudioEnvMap(),
+          envMapIntensity: 1.35,
+          side: THREE.DoubleSide,
+        })
+      : new THREE.MeshStandardMaterial({
+          map: asphaltTex,
+          roughness: 0.62,
+          metalness: 0.08,
+          side: THREE.DoubleSide,
+        }),
   );
 
   // =========================================================================
@@ -423,11 +623,16 @@ export function buildCourseTrack(
         addMesh(g, SHARED_GEO.sphere, getMaterial('#ff2b3a', false), i * 1.15, 5.0, 0.38, 0.18, 0.18, 0.1);
       }
     }
+    registerOccluder(g);
+    for (const k of [-1, 1]) {
+      const p = trackPoint(course, k * w, s, 0);
+      colliders.push({ wx: p.x, wz: p.z, radius: 0.62, sHint: s, kind: 'pillar' });
+    }
   };
   buildF1Gantry(0.8, 'F1 GRAND PRIX · START', '#4ef5ff', true, false);
   buildF1Gantry(LENGTH, course.pinballFinish ? 'PINBALL GOAL!' : 'F1 FINISH · CHECKERED', '#ffdf46', false, true);
 
-  // Mid-Track F1 Sponsor Truss Footbridges (adds massive sense of speed in 1st & 3rd person!)
+  // Mid-Track F1 Sponsor Truss Footbridges (registered as occluders so they fade when blocking camera!)
   for (const [bs, label] of [
     [LENGTH * 0.28, 'SECTOR 1 · TESLARIDER'],
     [LENGTH * 0.56, 'SECTOR 2 · TURBO ZONE'],
@@ -438,6 +643,8 @@ export function buildCourseTrack(
     alignOnTrack(br, bs, 0, 0);
     for (const k of [-1, 1]) {
       addMesh(br, SHARED_GEO.cube, '#1c293a', k * bw, 3.85, 0, 0.48, 7.7, 0.9);
+      const p = trackPoint(course, k * bw, bs, 0);
+      colliders.push({ wx: p.x, wz: p.z, radius: 0.62, sHint: bs, kind: 'pillar' });
     }
     const bSpan = bw * 2 + 0.8;
     addMesh(br, SHARED_GEO.cube, '#132030', 0, 7.35, 0, bSpan, 0.88, 1.05);
@@ -453,6 +660,7 @@ export function buildCourseTrack(
       c.fillText(label, sw / 2, sh / 2 - 2);
     });
     addMesh(br, SHARED_GEO.cube, keep(new THREE.MeshBasicMaterial({ map: keep(bTex) })), 0, 7.35, 0.56, bSpan * 0.94, 0.76, 0.06);
+    registerOccluder(br);
   }
 
   // =========================================================================
@@ -574,7 +782,7 @@ export function buildCourseTrack(
   }
 
   // =========================================================================
-  // 7. OBSTACLES + DENSE FINAL ROTOR ROULETTE + PINBALL FINALE
+  // 7. BLENDER PBR 3D OBSTACLES + HIGH-TENSION FINAL GAUNTLET + PINBALL FINALE
   // =========================================================================
   const obstacles: ObstacleEntity[] = [];
   const addRotor = (s: number, x: number, sizeKind: 'S' | 'M' | 'L', spinDir: number, phaseOffset: number) => {
@@ -586,6 +794,7 @@ export function buildCourseTrack(
     addMesh(rotorBar, SHARED_GEO.cube, getMaterial(col, false), 0, 0.66, 0, reach * 2, 0.34, 0.34);
     addMesh(obj, SHARED_GEO.sphere, getMaterial('#ffe866', false), 0, 1.5, 0, 0.3, 0.3, 0.3);
     obj.userData.rotorBar = rotorBar;
+    mountBlenderObstacle({ key: 'rotor', holder: obj, reach, tintColor: col });
     obstacles.push({ kind: 'R', s, x, r: 0.32, reach, spin: spinDir * spin, phase: phaseOffset, obj });
   };
 
@@ -595,6 +804,7 @@ export function buildCourseTrack(
     addMesh(obj, SHARED_GEO.disk, '#192537', 0, 0.56, 0, r, 1.12, r);
     addMesh(obj, SHARED_GEO.disk, getMaterial(col, false), 0, 0.72, 0, r * 1.06, 0.36, r * 1.06);
     addMesh(obj, SHARED_GEO.disk, getMaterial('#ffdf5c', false), 0, 1.14, 0, r * 0.68, 0.12, r * 0.68);
+    mountBlenderObstacle({ key: 'bumper', holder: obj, radius: r, tintColor: col });
     obstacles.push({ kind: 'B', s, x, r, reach: r, spin: 0, phase: 0, obj });
   };
 
@@ -604,6 +814,7 @@ export function buildCourseTrack(
     addMesh(obj, SHARED_GEO.disk, '#f3f7ff', 0, 0.66, 0, 0.44, 1.32, 0.44);
     addMesh(obj, SHARED_GEO.disk, getMaterial(course.trimColor, false), 0, 0.96, 0, 0.49, 0.26, 0.49);
     addMesh(obj, SHARED_GEO.sphere, '#ffffff', 0, 1.38, 0, 0.44, 0.44, 0.44);
+    mountBlenderObstacle({ key: 'pin', holder: obj });
     obstacles.push({ kind: 'P', s, x, r: 0.56, reach: 0.56, spin: 0, phase: 0, obj });
   };
 
@@ -615,22 +826,49 @@ export function buildCourseTrack(
     }
   }
 
-  // Dense Final Rotor Roulette Gauntlet on ALL 8 Maps
+  // HIGH-TENSION LAYERED FINAL FINISH-LINE GAUNTLET (v4.0: Rich Rotors + Bumpers + Pins right up to Finish!)
   const finalRotors: [number, 'S' | 'M' | 'L', number][] = [
-    [LENGTH - 44, 'M', -0.45],
-    [LENGTH - 44, 'M', 0.45],
-    [LENGTH - 35, 'L', 0],
-    [LENGTH - 27, 'S', -0.52],
-    [LENGTH - 27, 'S', 0.52],
-    [LENGTH - 19, 'M', 0],
-    [LENGTH - 11.5, 'S', -0.32],
-    [LENGTH - 11.5, 'S', 0.32],
+    [LENGTH - 52, 'M', -0.42],
+    [LENGTH - 52, 'M', 0.42],
+    [LENGTH - 44, 'L', 0],
+    [LENGTH - 36, 'S', -0.55],
+    [LENGTH - 36, 'S', 0.55],
+    [LENGTH - 28, 'M', -0.25],
+    [LENGTH - 28, 'M', 0.35],
+    [LENGTH - 20, 'L', 0],
+    [LENGTH - 13, 'S', -0.42],
+    [LENGTH - 13, 'S', 0.42],
+    [LENGTH - 6.8, 'S', 0],
   ];
   finalRotors.forEach(([s, sz, frac], idx) => {
     const w = trackWidth(course, s);
-    const x = frac * Math.max(2.2, w - 1.1);
+    const x = frac * Math.max(2.0, w - 1.0);
     addRotor(s, x, sz, idx % 2 === 0 ? 1 : -1, idx * 0.95 + course.id * 0.7);
   });
+
+  // Extra Final-Sector Cyber Bumpers & Bowling Pins for maximum dramatic last-second overtakes!
+  const finalBumpers: [number, number][] = [
+    [LENGTH - 48, 0],
+    [LENGTH - 32, -0.52],
+    [LENGTH - 32, 0.52],
+    [LENGTH - 16.5, 0],
+  ];
+  for (const [bs, frac] of finalBumpers) {
+    const w = trackWidth(course, bs);
+    addBumper(bs, frac * Math.max(1.8, w - 1.25), 0.92, '#ff358b');
+  }
+  const finalPins: [number, number][] = [
+    [LENGTH - 40, -0.35],
+    [LENGTH - 40, 0.35],
+    [LENGTH - 24, -0.45],
+    [LENGTH - 24, 0.45],
+    [LENGTH - 9.5, -0.28],
+    [LENGTH - 9.5, 0.28],
+  ];
+  for (const [ps, frac] of finalPins) {
+    const w = trackWidth(course, ps);
+    addPin(ps, frac * Math.max(1.5, w - 0.95));
+  }
 
   if (course.pinballFinish) {
     addBumper(LENGTH - 6.2, -2.1, 1.05, '#ff358b');
@@ -648,15 +886,16 @@ export function buildCourseTrack(
       addPin(ps, px);
     }
   } else {
-    const endS = LENGTH - 6.8;
+    const endS = LENGTH - 5.2;
     const endObj = addGroup(trackGroup);
     alignOnTrack(endObj, endS, 0, 0);
     addMesh(endObj, SHARED_GEO.cube, '#1c2938', 0, 0.62, 0, 1.95, 1.1, 0.65);
     addMesh(endObj, SHARED_GEO.cube, getMaterial('#ff4f5a', false), 0, 0.84, 0, 2.0, 0.28, 0.68);
+    mountBlenderObstacle({ key: 'gate', holder: endObj });
     obstacles.push({ kind: 'G', s: endS, x: 0, r: 1.02, reach: 1.02, spin: 0, phase: 0, obj: endObj });
   }
 
-  // Reverse Traps & Green Thumbtacks
+  // Reverse Traps (Blender 3D Holographic Gate) & Titanium Thumbtacks (Blender 3D Spike)!
   const revTex = makeCanvasTexture(128, 128, (c, w, h) => {
     c.fillStyle = '#360c18';
     c.fillRect(0, 0, w, h);
@@ -670,15 +909,25 @@ export function buildCourseTrack(
     c.fillText('◀◀', w / 2, h / 2);
   });
   const revMat = keep(new THREE.MeshBasicMaterial({ map: keep(revTex) }));
-  for (const [s, x] of course.reverseRows) {
+  const allReverseRows: [number, number][] = [
+    ...course.reverseRows,
+    [LENGTH - 22, (course.id % 2 === 0 ? 1 : -1) * Math.min(2.0, trackWidth(course, LENGTH - 22) * 0.42)],
+  ];
+  for (const [s, x] of allReverseRows) {
     const obj = addGroup(trackGroup);
     alignOnTrack(obj, s, x, 0);
     addMesh(obj, SHARED_GEO.cube, revMat, 0, 0.56, 0, 1.56, 0.96, 0.34);
+    mountBlenderObstacle({ key: 'reverse', holder: obj });
     obj.visible = !!level;
     obstacles.push({ kind: 'V', s, x, r: 0.92, reach: 0.92, spin: 0, phase: 0, plate: true, obj });
   }
 
-  for (const [s, ...xs] of course.tackRows) {
+  const allTackRows: [number, ...number[]][] = [
+    ...course.tackRows,
+    [LENGTH - 34, -1.5, 1.5],
+    [LENGTH - 15, 0],
+  ];
+  for (const [s, ...xs] of allTackRows) {
     for (const x of xs) {
       const obj = addGroup(trackGroup);
       alignOnTrack(obj, s, x, 0);
@@ -688,6 +937,7 @@ export function buildCourseTrack(
       addMesh(obj, SHARED_GEO.cone, '#eeffff', 0, 0.606, 0, 0.205, 0.83, 0.205);
       const ring = addMesh(obj, SHARED_GEO.hoop, getMaterial('#d8ff5c', false), 0, 0.068, 0, 0.64, 0.64, 1);
       ring.rotation.x = -PI / 2;
+      mountBlenderObstacle({ key: 'tack', holder: obj });
       obj.visible = !!level;
       obstacles.push({ kind: 'T', s, x, r: 0.44, reach: 0.44, spin: 0, phase: 0, obj });
     }
@@ -731,6 +981,7 @@ export function buildCourseTrack(
       addMesh(b, SHARED_GEO.cone, '#ffe135', 0, 0.25, 0, 0.42, 0.72, 0.42);
       addMesh(b, SHARED_GEO.cube, '#4d3210', 0, 0.62, 0, 0.12, 0.18, 0.12);
       obj.userData.spinItem = b;
+      mountBlenderObstacle({ key: 'banana', holder: obj });
     } else if (type === 'electric') {
       const e = addGroup(obj, 0, 0.48, 0);
       addMesh(e, SHARED_GEO.sphere, getMaterial('#5ae9ff', false), 0, 0, 0, 0.36, 0.36, 0.36);
@@ -747,13 +998,16 @@ export function buildCourseTrack(
     pads.push({ type, s, x, half, obj });
   };
 
-  for (const s of [24, 78, 128, 184, 206]) {
+  // Halved Boost Pad Density (v4.0: half as frequent so boosters feel strategic & special!)
+  for (const s of [42, 148]) {
     const w = trackWidth(course, s);
     const med = trackMedian(course, s);
     const x = med > 0 ? (med + w) * 0.5 * (s % 2 === 0 ? 1 : -1) : 0;
-    addPad('boost', s, x, 1.35);
+    addPad('boost', s, x, 1.3);
   }
-  for (const [s, x] of course.boostChains) addPad('boost', s, x, 1.3);
+  course.boostChains.forEach(([s, x], idx) => {
+    if (idx % 2 === 0) addPad('boost', s, x, 1.25);
+  });
   for (const s of [44, 104, 162]) {
     const w = trackWidth(course, s);
     const med = trackMedian(course, s);
@@ -779,11 +1033,11 @@ export function buildCourseTrack(
   }
 
   // =========================================================================
-  // 8. RICH F1 CIRCUIT ENVIRONMENT: GRANDSTANDS, PIT GARAGES, FLOODLIGHTS & LANDMARKS!
+  // 8. RICH F1 CIRCUIT ENVIRONMENT WITH TRACK CLEARANCE GUARD, COLLIDERS & OCCLUDERS!
   // =========================================================================
-  buildF1CircuitArchitecture(course, trackGroup, keep, runoffExtra);
+  buildF1CircuitArchitecture(course, trackGroup, keep, runoffExtra, colliders, registerOccluder);
 
-  return { obstacles, pads, gate, ownedResources: owned };
+  return { obstacles, pads, gate, colliders, occluders, ownedResources: owned };
 }
 
 function buildF1CircuitArchitecture(
@@ -791,7 +1045,27 @@ function buildF1CircuitArchitecture(
   root: THREE.Group,
   keep: <T extends { dispose: () => void }>(item: T) => T,
   runoffExtra: number,
+  colliders: TrackCollider[],
+  registerOccluder: (group: THREE.Object3D) => void,
 ) {
+  // Pre-sample full curved track centerline so NO building EVER intrudes onto another curve/lane!
+  const trackSamples: { x: number; z: number; clearR: number }[] = [];
+  const tmpPt = new THREE.Vector3();
+  for (let ts = -8; ts <= LENGTH + 22; ts += 2.2) {
+    trackPoint(course, 0, ts, 0, tmpPt);
+    trackSamples.push({ x: tmpPt.x, z: tmpPt.z, clearR: trackWidth(course, ts) + runoffExtra + 1.4 });
+  }
+  const isClearOfTrack = (wx: number, wz: number, footprintR: number): boolean => {
+    for (let i = 0; i < trackSamples.length; i++) {
+      const sp = trackSamples[i];
+      const dx = wx - sp.x;
+      const dz = wz - sp.z;
+      const minD = sp.clearR + footprintR;
+      if (dx * dx + dz * dz < minD * minD) return false;
+    }
+    return true;
+  };
+
   // Spectator crowd texture for F1 Grandstands!
   const crowdTex = keep(
     makeCanvasTexture(256, 128, (c, w, h) => {
@@ -813,18 +1087,20 @@ function buildF1CircuitArchitecture(
   // Building window facade texture
   const facadeTex = keep(
     makeCanvasTexture(128, 256, (c, w, h) => {
-      c.fillStyle = course.theme === 'village' ? '#ece5d8' : '#121b2b';
+      c.fillStyle = course.theme === 'village' ? '#ece5d8' : course.theme === 'ice' ? '#b8e8fa' : '#121b2b';
       c.fillRect(0, 0, w, h);
       for (let y = 14; y < h - 14; y += 26) {
         for (let x = 12; x < w - 12; x += 24) {
           c.fillStyle =
             course.theme === 'village'
               ? '#4b6c8c'
-              : (x + y) % 3 === 0
-                ? '#53f6ff'
-                : (x + y) % 5 === 0
-                  ? '#ffdb4d'
-                  : '#21344d';
+              : course.theme === 'ice'
+                ? '#4ea8d6'
+                : (x + y) % 3 === 0
+                  ? '#53f6ff'
+                  : (x + y) % 5 === 0
+                    ? '#ffdb4d'
+                    : '#21344d';
           c.fillRect(x, y, 14, 16);
         }
       }
@@ -832,39 +1108,44 @@ function buildF1CircuitArchitecture(
   );
   const facadeMat = keep(new THREE.MeshStandardMaterial({ map: facadeTex, roughness: 0.55 }));
 
-  // Helper: Multi-tier Covered F1 Grandstand!
+  // Helper: Multi-tier Covered F1 Grandstand (clearance-guarded + collider + camera occluder!)
   const placeGrandstand = (s: number, side: number) => {
-    const w = trackWidth(course, s) + runoffExtra + 4.4;
+    const w = trackWidth(course, s) + runoffExtra + 5.2;
+    const worldPt = trackPoint(course, side * w, s, -0.3);
+    if (!isClearOfTrack(worldPt.x, worldPt.z, 3.2)) return;
     const gs = addGroup(root);
-    gs.position.copy(trackPoint(course, side * w, s, -0.3));
+    gs.position.copy(worldPt);
     gs.rotation.y = trackYaw(course, s) + (side > 0 ? -PI / 2 : PI / 2);
 
-    // Tiered seating block + vibrant cheering crowd texture
     addMesh(gs, SHARED_GEO.cube, '#1c2738', 0, 1.4, -1.6, 13.5, 2.8, 3.8);
     const tier = addMesh(gs, SHARED_GEO.cube, crowdMat, 0, 2.35, 0.35, 13.2, 2.9, 1.6);
     tier.rotation.x = -0.38;
-    // Cantilevered F1 Stadium Canopy Roof + Support Struts + Glowing Trim
     addMesh(gs, SHARED_GEO.cube, '#e6eef7', 0, 5.4, -0.4, 14.2, 0.28, 5.4);
     addMesh(gs, SHARED_GEO.cube, getMaterial(course.curbA, false), 0, 5.25, 2.25, 14.2, 0.22, 0.14);
     for (const px of [-5.8, 0, 5.8]) {
       addMesh(gs, SHARED_GEO.cube, '#364a63', px, 2.8, -3.1, 0.34, 5.4, 0.34);
     }
+    registerOccluder(gs);
+    colliders.push({ wx: worldPt.x, wz: worldPt.z, radius: 3.4, sHint: s, kind: 'stand' });
   };
 
   // Helper: F1 Pit Garage Building along Start/Finish Straight!
   const placePitBuilding = (s: number, side: number) => {
-    const w = trackWidth(course, s) + runoffExtra + 5.2;
+    const w = trackWidth(course, s) + runoffExtra + 5.8;
+    const worldPt = trackPoint(course, side * w, s, -0.2);
+    if (!isClearOfTrack(worldPt.x, worldPt.z, 3.5)) return;
     const pb = addGroup(root);
-    pb.position.copy(trackPoint(course, side * w, s, -0.2));
+    pb.position.copy(worldPt);
     pb.rotation.y = trackYaw(course, s) + (side > 0 ? -PI / 2 : PI / 2);
     addMesh(pb, SHARED_GEO.cube, '#1b2636', 0, 2.4, -1.4, 16.5, 4.8, 4.6);
     addMesh(pb, SHARED_GEO.cube, '#dbe6f2', 0, 4.95, -1.1, 17.0, 0.45, 5.2);
     addMesh(pb, SHARED_GEO.cube, getMaterial('#4ef5ff', false), 0, 4.72, 1.52, 16.8, 0.16, 0.08);
-    // 5 illuminated F1 Team Pit Bays
     for (let i = -2; i <= 2; i++) {
       addMesh(pb, SHARED_GEO.cube, '#0a111c', i * 3.0, 1.35, 0.94, 2.2, 2.4, 0.12);
       addMesh(pb, SHARED_GEO.cube, getMaterial('#ffdf46', false), i * 3.0, 2.68, 0.98, 2.1, 0.14, 0.06);
     }
+    registerOccluder(pb);
+    colliders.push({ wx: worldPt.x, wz: worldPt.z, radius: 3.6, sHint: s, kind: 'building' });
   };
 
   // Place iconic F1 Grandstands & Pit Building near Start, Mid-Circuit, and Finish!
@@ -874,68 +1155,99 @@ function buildF1CircuitArchitecture(
   placeGrandstand(LENGTH - 6, -1);
   placeGrandstand(LENGTH - 6, 1);
 
-  // Place F1 Stadium Floodlight Pylons + Distance Boards + Rich Theme Landmarks along the whole circuit
+  // Place Trackside Chicane Safety Bolsters OUTSIDE the curb on the runoff (NEVER pinches cars!)
+  for (let s = 26; s < LENGTH - 22; s += 26) {
+    const fr = trackFrame(course, s);
+    if (Math.abs(fr.curvature) > 0.024) {
+      const innerSide = fr.curvature > 0 ? 1 : -1;
+      const w = trackWidth(course, s) + 1.35;
+      const block = addGroup(root);
+      const bp = trackPoint(course, innerSide * w, s, 0);
+      block.position.copy(bp);
+      block.rotation.y = fr.yaw;
+      addMesh(block, SHARED_GEO.disk, course.theme === 'ice' ? '#9ae8ff' : '#253244', 0, 0.55, 0, 0.62, 1.1, 0.62);
+      addMesh(block, SHARED_GEO.disk, getMaterial(course.curbA, false), 0, 0.85, 0, 0.68, 0.24, 0.68);
+      colliders.push({ wx: bp.x, wz: bp.z, radius: 0.62, sHint: s, kind: 'pillar' });
+    }
+  }
+
+  // Place F1 Stadium Floodlight Pylons + Sightline-Safe Theme Landmarks along the whole circuit!
   const count = 48;
   for (let i = 0; i < count; i++) {
     const s = 12 + (i / count) * (LENGTH - 18);
     const side = i % 2 === 0 ? -1 : 1;
     const w = trackWidth(course, s) + runoffExtra;
+    const fr = trackFrame(course, s);
 
-    // F1 High-Mast Stadium Floodlight Towers every 4th interval!
+    // F1 High-Mast Stadium Floodlight Towers every 4th interval (clearance checked!)
     if (i % 4 === 0) {
-      const lt = addGroup(root);
-      lt.position.copy(trackPoint(course, side * (w + 1.4), s, 0));
-      lt.rotation.y = trackYaw(course, s) + (side > 0 ? -PI / 2 : PI / 2);
-      addMesh(lt, SHARED_GEO.disk, '#2a374a', 0, 4.4, 0, 0.22, 8.8, 0.22);
-      const head = addMesh(lt, SHARED_GEO.cube, '#1c2838', 0, 8.9, 0.4, 2.2, 0.72, 0.4);
-      head.rotation.x = 0.35;
-      const bulb = addMesh(lt, SHARED_GEO.cube, getMaterial('#fff8db', false), 0, 8.82, 0.62, 1.95, 0.52, 0.1);
-      bulb.rotation.x = 0.35;
+      const lpt = trackPoint(course, side * (w + 1.6), s, 0);
+      if (isClearOfTrack(lpt.x, lpt.z, 0.5)) {
+        const lt = addGroup(root);
+        lt.position.copy(lpt);
+        lt.rotation.y = fr.yaw + (side > 0 ? -PI / 2 : PI / 2);
+        addMesh(lt, SHARED_GEO.disk, '#2a374a', 0, 4.4, 0, 0.22, 8.8, 0.22);
+        const head = addMesh(lt, SHARED_GEO.cube, '#1c2838', 0, 8.9, 0.4, 2.2, 0.72, 0.4);
+        head.rotation.x = 0.35;
+        const bulb = addMesh(lt, SHARED_GEO.cube, getMaterial('#fff8db', false), 0, 8.82, 0.62, 1.95, 0.52, 0.1);
+        bulb.rotation.x = 0.35;
+        registerOccluder(lt);
+        colliders.push({ wx: lpt.x, wz: lpt.z, radius: 0.45, sHint: s, kind: 'pillar' });
+      }
     }
 
-    // Rich Theme-Specific Landmarks kept cleanly back from track edges (zero intrusion on curves!)
-    const dist = w + 8.8 + ((i * 7) % 10);
+    // Avoid placing tall buildings on tight inner curve apexes so camera sightlines stay open!
+    const isInnerApex = Math.abs(fr.curvature) > 0.026 && Math.sign(fr.curvature) === side;
+    const dist = w + (isInnerApex ? 13.5 : 10.2) + ((i * 7) % 10);
     const pt = trackPoint(course, side * dist, s, -1.2);
-    const fr = trackFrame(course, s);
+    if (!isClearOfTrack(pt.x, pt.z, 3.0)) continue;
+
+    const landmark = addGroup(root);
+    landmark.position.copy(pt);
 
     if (course.theme === 'village') {
       if (i % 3 === 0) {
-        const h = 5.5 + (i % 4) * 2.1;
-        const bldg = addMesh(root, SHARED_GEO.cube, facadeMat, pt.x, pt.y + h / 2, pt.z, 4.6, h, 4.4);
+        const h = 5.5 + (i % 4) * 2.0;
+        const bldg = addMesh(landmark, SHARED_GEO.cube, facadeMat, 0, h / 2, 0, 4.6, h, 4.4);
         bldg.rotation.y = fr.yaw;
-        addMesh(root, SHARED_GEO.cube, '#d9573f', pt.x, pt.y + h + 0.35, pt.z, 4.9, 0.7, 4.7).rotation.y = fr.yaw;
+        addMesh(landmark, SHARED_GEO.cube, '#d9573f', 0, h + 0.35, 0, 4.9, 0.7, 4.7).rotation.y = fr.yaw;
       } else {
-        addMesh(root, SHARED_GEO.disk, '#6b492b', pt.x, pt.y + 1.6, pt.z, 0.35, 3.2, 0.35);
-        addMesh(root, SHARED_GEO.sphere, '#2b9c54', pt.x, pt.y + 4.1, pt.z, 2.0, 2.3, 2.0);
+        addMesh(landmark, SHARED_GEO.disk, '#6b492b', 0, 1.6, 0, 0.35, 3.2, 0.35);
+        addMesh(landmark, SHARED_GEO.sphere, '#2b9c54', 0, 4.1, 0, 2.0, 2.3, 2.0);
       }
     } else if (course.theme === 'jungle') {
-      addMesh(root, SHARED_GEO.disk, '#593c23', pt.x, pt.y + 2.8, pt.z, 0.4, 5.6, 0.4);
-      addMesh(root, SHARED_GEO.sphere, '#218a4e', pt.x, pt.y + 6.0, pt.z, 2.8, 1.5, 2.8);
-      addMesh(root, SHARED_GEO.sphere, '#37b568', pt.x + 0.7, pt.y + 6.9, pt.z, 1.7, 1.0, 1.7);
+      addMesh(landmark, SHARED_GEO.disk, '#593c23', 0, 2.8, 0, 0.4, 5.6, 0.4);
+      addMesh(landmark, SHARED_GEO.sphere, '#218a4e', 0, 6.0, 0, 2.8, 1.5, 2.8);
+      addMesh(landmark, SHARED_GEO.sphere, '#37b568', 0.7, 6.9, 0, 1.7, 1.0, 1.7);
     } else if (course.theme === 'neon') {
-      const h = 10 + (i % 5) * 4.8;
-      const bldg = addMesh(root, SHARED_GEO.cube, facadeMat, pt.x, pt.y + h / 2 - 4, pt.z, 4.6, h, 4.6);
+      const h = 9 + (i % 5) * 3.8;
+      const bldg = addMesh(landmark, SHARED_GEO.cube, facadeMat, 0, h / 2 - 3, 0, 4.6, h, 4.6);
       bldg.rotation.y = fr.yaw;
-      addMesh(root, SHARED_GEO.cube, getMaterial(i % 2 ? '#00f5ff' : '#ff2f92', false), pt.x, pt.y + h - 4.2, pt.z, 4.8, 0.45, 4.8).rotation.y = fr.yaw;
+      addMesh(landmark, SHARED_GEO.cube, getMaterial(i % 2 ? '#00f5ff' : '#ff2f92', false), 0, h - 3.2, 0, 4.8, 0.45, 4.8).rotation.y = fr.yaw;
     } else if (course.theme === 'desert') {
-      const h = 6 + (i % 4) * 3.2;
-      addMesh(root, SHARED_GEO.cone, i % 2 ? '#d98f4a' : '#b86832', pt.x, pt.y + h / 2 - 1, pt.z, h * 0.85, h, h * 0.85);
+      const h = 6 + (i % 4) * 3.0;
+      addMesh(landmark, SHARED_GEO.cone, i % 2 ? '#d98f4a' : '#b86832', 0, h / 2 - 1, 0, h * 0.85, h, h * 0.85);
     } else if (course.theme === 'ice') {
-      const h = 7 + (i % 5) * 3.0;
-      addMesh(root, SHARED_GEO.cone, i % 2 ? '#a5ecff' : '#e6faff', pt.x, pt.y + h / 2 - 1, pt.z, 2.6, h, 2.6);
+      // Crystalline glacier spires + snow-capped icebergs!
+      const h = 7.5 + (i % 5) * 2.8;
+      addMesh(landmark, SHARED_GEO.cone, i % 2 ? '#8ce4ff' : '#ddf7ff', 0, h / 2 - 1, 0, 2.8, h, 2.8);
+      addMesh(landmark, SHARED_GEO.cone, '#f5fdff', 1.4, h * 0.32, 0.9, 1.6, h * 0.55, 1.6);
     } else if (course.theme === 'volcano') {
-      const h = 7 + (i % 4) * 3.2;
-      addMesh(root, SHARED_GEO.cone, '#241819', pt.x, pt.y + h / 2 - 2, pt.z, 3.2, h, 3.2);
-      addMesh(root, SHARED_GEO.sphere, getMaterial('#ff5e14', false), pt.x, pt.y + h - 2.1, pt.z, 0.95, 0.6, 0.95);
+      const h = 7 + (i % 4) * 3.0;
+      addMesh(landmark, SHARED_GEO.cone, '#241819', 0, h / 2 - 2, 0, 3.2, h, 3.2);
+      addMesh(landmark, SHARED_GEO.sphere, getMaterial('#ff5e14', false), 0, h - 2.1, 0, 0.95, 0.6, 0.95);
     } else if (course.theme === 'cosmic') {
-      const yOff = 2.5 + (i % 5) * 2.4;
-      addMesh(root, SHARED_GEO.sphere, i % 2 ? '#5942cc' : '#1fa3c9', pt.x, pt.y + yOff, pt.z, 2.0, 2.0, 2.0);
-      const ring = addMesh(root, SHARED_GEO.hoop, getMaterial('#80f4ff', false), pt.x, pt.y + yOff, pt.z, 3.4, 3.4, 1);
+      const yOff = 2.5 + (i % 5) * 2.2;
+      addMesh(landmark, SHARED_GEO.sphere, i % 2 ? '#5942cc' : '#1fa3c9', 0, yOff, 0, 2.0, 2.0, 2.0);
+      const ring = addMesh(landmark, SHARED_GEO.hoop, getMaterial('#80f4ff', false), 0, yOff, 0, 3.4, 3.4, 1);
       ring.rotation.set(1.1, 0.4, 0.3);
     } else {
-      const h = 9 + (i % 4) * 3.5;
-      addMesh(root, SHARED_GEO.cube, facadeMat, pt.x, pt.y + h / 2 - 2, pt.z, 4.4, h, 4.4).rotation.y = fr.yaw;
-      addMesh(root, SHARED_GEO.cube, getMaterial('#ffdf47', false), pt.x, pt.y + h - 1.9, pt.z, 4.6, 0.38, 4.6).rotation.y = fr.yaw;
+      const h = 8.5 + (i % 4) * 3.2;
+      addMesh(landmark, SHARED_GEO.cube, facadeMat, 0, h / 2 - 2, 0, 4.4, h, 4.4).rotation.y = fr.yaw;
+      addMesh(landmark, SHARED_GEO.cube, getMaterial('#ffdf47', false), 0, h - 1.9, 0, 4.6, 0.38, 4.6).rotation.y = fr.yaw;
     }
+
+    registerOccluder(landmark);
+    colliders.push({ wx: pt.x, wz: pt.z, radius: 2.5, sHint: s, kind: 'building' });
   }
 }

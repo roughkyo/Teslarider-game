@@ -4,6 +4,7 @@ import type {
   PadEntity,
   RacerState,
   SkillLevel,
+  TrackCollider,
 } from '@/types/game';
 import {
   LENGTH,
@@ -49,6 +50,7 @@ export interface PhysicsContext {
   finishers: RacerState[];
   obstacles: ObstacleEntity[];
   pads: PadEntity[];
+  colliders: TrackCollider[];
   raceTime: number;
   stormAt: number;
   stormCount: number;
@@ -284,14 +286,89 @@ export function constrainLane(ctx: PhysicsContext, a: RacerState, dt: number) {
       return;
     }
 
-    a.vx = dir * clamp(Math.abs(a.vx) * 0.62, 1.1, 5.0);
-    a.v *= 0.96;
-    if (a.v > 4 && Math.random() < 0.42) {
-      particles.emitDirectionalSparks(trackPoint(course, a.x, a.s, 0.35), dir, -0.7, '#ffcf5c', 2);
-      if (isHero(ctx, a) && ctx.raceTime >= a.wallCool) {
+    // Overhauled Outer Barrier / Wall Impact Physics (angle-aware rebound + speed loss + sparks + shake!)
+    const isIce = !!course.iceSurface || course.grip <= 0.45;
+    const impactSpeed = Math.abs(a.vx);
+    const bounce = clamp(impactSpeed * (isIce ? 0.78 : 0.62) + 1.65, 1.65, 7.4);
+    a.vx = dir * bounce;
+    a.v = Math.max(2.2, a.v * clamp(1 - impactSpeed * 0.035, 0.72, 0.94));
+    a.wallGrind = 0.24;
+    a.wallGrindSide = -dir;
+    if (impactSpeed > 2.2 && a.v > 2.5) {
+      a.hit = Math.max(a.hit, clamp(impactSpeed * 0.11, 0.3, 0.82));
+      a.recoil = Math.max(a.recoil, 0.06);
+      const hitPos = trackPoint(course, a.x, a.s, 0.36);
+      particles.emitDirectionalSparks(hitPos, dir * 1.1, -0.75, isIce ? '#9bf2ff' : '#ffcf5c', impactSpeed > 4 ? 7 : 3);
+      if (impactSpeed > 4.2 && ctx.raceTime >= a.wallCool) {
+        a.wallCool = ctx.raceTime + 0.55;
+        particles.emitShockwave(hitPos, isIce ? '#7cf2ff' : '#ffaa38');
+        if (isHero(ctx, a)) {
+          cb.onSfx('wallHit', 0.82, true);
+          cb.onImpactShake(0.18, 'hit');
+        }
+        a.status = '외벽 강충돌!';
+        a.statusUntil = ctx.raceTime + 0.65;
+      } else if (isHero(ctx, a) && ctx.raceTime >= a.wallCool) {
         a.wallCool = ctx.raceTime + 0.5;
-        cb.onSfx('wallScrape', 0.5, true);
+        cb.onSfx('wallScrape', 0.55, true);
       }
+    }
+  }
+
+  // 3D Track Structure / Pillar / Building Collision Resolution!
+  if (!a.done && ctx.colliders.length && a.y < 1.35) {
+    const carR = 1.08 * size;
+    const carPos = trackPoint(course, a.x, a.s, 0);
+    for (let i = 0; i < ctx.colliders.length; i++) {
+      const c = ctx.colliders[i];
+      if (Math.abs(a.s - c.sHint) > 16) continue;
+      const wdx = carPos.x - c.wx;
+      const wdz = carPos.z - c.wz;
+      const minD = c.radius + carR;
+      const distSq = wdx * wdx + wdz * wdz;
+      if (distSq >= minD * minD) continue;
+
+      const dist = Math.sqrt(distSq) || 0.001;
+      const wnx = wdx / dist;
+      const wnz = wdz / dist;
+      const pen = minD - dist + 0.05;
+
+      // Project world normal onto curved track local (right, forward) frame — always bias inward + forward so zero pinching!
+      const fr = trackFrame(course, a.s);
+      const rawNx = wnx * fr.rx + wnz * fr.rz;
+      const rawNs = wnx * fr.tx + wnz * fr.tz;
+      const inwardDir = a.x !== 0 ? -Math.sign(a.x) : Math.sign(rawNx || 1);
+      const nx = Math.abs(rawNx) < 0.25 ? inwardDir * 0.85 : rawNx;
+      const ns = Math.max(0.15, rawNs);
+
+      a.x = clamp(a.x + nx * pen, -limit + 0.15, limit - 0.15);
+      a.s = clamp(a.s + ns * pen * 0.4, 0, LENGTH - 0.01);
+
+      const vn = a.vx * nx + a.v * ns;
+      if (vn < 0) {
+        const restitution = 0.62;
+        const j = -(1 + restitution) * vn;
+        a.vx = clamp(a.vx + j * nx + inwardDir * 1.4, -9.5, 9.5);
+        a.v = clamp(a.v * 0.78, 3.2, 22);
+      } else {
+        a.vx += inwardDir * 2.4;
+      }
+
+      a.hit = Math.max(a.hit, 0.78);
+      a.recoil = 0.1;
+      a.boost = 0;
+      if (ctx.raceTime >= a.wallCool) {
+        a.wallCool = ctx.raceTime + 0.55;
+        const hitP = trackPoint(course, a.x, a.s, 0.42);
+        particles.emitBurst(hitP, '#ffaa38', 14, 6.2, 'spark');
+        particles.emitShockwave(hitP, '#ff7733');
+        if (isHero(ctx, a)) {
+          cb.onSfx('wallHit', 0.92, true);
+          cb.onImpactShake(0.24, 'hit');
+        }
+        announce(ctx, a, c.kind === 'pillar' ? '기둥 충돌!' : '건물 벽 충돌!', 'alarm', false, true);
+      }
+      break;
     }
   }
 }
@@ -734,28 +811,48 @@ export function stepPhysics(ctx: PhysicsContext, dt: number) {
 
     const bend = trackTurn(course, a.s);
     const bankForce = trackBank(course, a.s) * 28;
-    const gripDamp = 1.15 * course.grip;
-    a.vx += clamp(ctx.raceTime, 0, 1) * (4.1 * sin(ctx.raceTime * 2.15 + a.seed) - bankForce - a.vx * gripDamp) * dt;
+    const isIce = !!course.iceSurface || course.grip <= 0.45;
+    const gripDamp = isIce ? 0.24 : 1.15 * course.grip;
+    const centrifugal = isIce ? -bend * clamp(a.v, 0, 22) * 0.72 : 0;
+    const iceWobble = isIce ? 3.4 * sin(ctx.raceTime * 3.1 + a.seed * 1.9) : 0;
+    a.vx +=
+      clamp(ctx.raceTime, 0, 1) *
+      (4.1 * sin(ctx.raceTime * 2.15 + a.seed) + centrifugal + iceWobble - bankForce - a.vx * gripDamp) *
+      dt;
+    a.vx = clamp(a.vx, isIce ? -10.8 : -8.5, isIce ? 10.8 : 8.5);
+
+    // Persistent visual fishtail slip & icy tire spray on Ice Chaos!
+    if (isIce && a.y < 0.14 && !a.done) {
+      const targetSlip = clamp(a.vx * 0.072 - bend * 0.38, -0.44, 0.44);
+      a.iceSlip += (targetSlip - a.iceSlip) * Math.min(1, dt * 6.5);
+      if (Math.abs(a.vx) > 1.1 && a.v > 3 && Math.random() < 0.45) {
+        const fr = trackFrame(course, a.s);
+        const rearPos = trackPoint(course, a.x - Math.sign(a.vx) * 0.5, a.s - 0.9, 0.14);
+        particles.emitIceSpray(rearPos, -fr.rx * Math.sign(a.vx) - fr.tx * 0.6, -fr.rz * Math.sign(a.vx) - fr.tz * 0.6, 2);
+      }
+    } else {
+      a.iceSlip *= Math.exp(-8 * dt);
+    }
 
     // Anti-deadlock subtle centering aid in Pinball Finale after 3 bounces so every racer can finish!
     if (course.pinballFinish && a.s > LENGTH - 16 && a.pinballBounces >= 3) {
       a.vx += (-a.x * 2.6 - a.vx * 1.8) * dt;
     }
 
-    // KartRider Corner Drift Charge & Mini-Boost ("순간 부스터")
-    const sharpTurn = Math.abs(bend) > 0.24 && a.v > 8.0 && a.y < 0.1 && !a.roll && a.spinOut <= 0 && !a.flat;
+    // KartRider Corner Drift Charge & Mini-Boost (v4.0: half frequency so boosts feel impactful!)
+    const sharpTurn = Math.abs(bend) > 0.26 && a.v > 8.6 && a.y < 0.1 && !a.roll && a.spinOut <= 0 && !a.flat;
     if (sharpTurn) {
       a.drifting = Math.sign(bend);
-      a.driftCharge = Math.min(1, a.driftCharge + dt * 0.74 * course.driftBonus);
-      if (Math.random() < 0.34) {
-        const sparkCol = a.driftCharge > 0.65 ? '#ff9d2e' : '#4ceeff';
+      a.driftCharge = Math.min(1, a.driftCharge + dt * 0.46 * course.driftBonus);
+      if (Math.random() < 0.3) {
+        const sparkCol = a.driftCharge > 0.75 ? '#ff9d2e' : '#4ceeff';
         particles.emitDirectionalSparks(trackPoint(course, a.x - a.drifting * 0.55, a.s - 0.8, 0.18), -a.drifting * 0.6, -1, sparkCol, 2);
-        if (isHero(ctx, a) && a.driftCharge > 0.35 && Math.random() < 0.08) {
+        if (isHero(ctx, a) && a.driftCharge > 0.45 && Math.random() < 0.08) {
           cb.onSfx('drift', 0.4, true);
         }
       }
     } else {
-      if (a.drifting !== 0 && a.driftCharge >= 0.62 && !a.boost) {
+      if (a.drifting !== 0 && a.driftCharge >= 0.82 && !a.boost) {
         a.miniBoost = 0.85;
         a.v = Math.min(24, a.v + 3.6 * course.driftBonus);
         const pos = trackPoint(course, a.x, a.s, 0.35);
@@ -767,7 +864,7 @@ export function stepPhysics(ctx: PhysicsContext, dt: number) {
         announce(ctx, a, '드리프트 순간 부스터!', 'attack');
       }
       a.drifting = 0;
-      a.driftCharge = Math.max(0, a.driftCharge - dt * 1.4);
+      a.driftCharge = Math.max(0, a.driftCharge - dt * 1.6);
     }
 
     if (a.flatSide && a.v > 0 && a.y < 0.14 && !a.roll) {
@@ -782,6 +879,35 @@ export function stepPhysics(ctx: PhysicsContext, dt: number) {
     a.s += a.v * dt;
     constrainLane(ctx, a, dt);
     a.wheelAngle += (a.v * dt) / (0.365 * bodySize(a.s, racers.length));
+
+    // =========================================================================
+    // UNIVERSAL ANTI-STUCK WATCHDOG ALGORITHM (v4.0: 0% Infinite Trap Guarantee!)
+    // If any active car fails to advance >= 0.65m over 1.15s, fire SpaceX Emergency Escape!
+    // =========================================================================
+    if (a.s - a.stuckRefS >= 0.65) {
+      a.stuckTime = 0;
+      a.stuckRefS = a.s;
+    } else {
+      a.stuckTime += dt;
+      if (a.stuckTime >= 1.15) {
+        a.stuckTime = 0;
+        a.stuckRefS = a.s;
+        a.y = Math.max(0.45, a.y);
+        a.vy = 8.6;
+        a.v = Math.max(10.8, a.v + 5.6);
+        a.vx = clamp(-a.x * 2.2, -6.2, 6.2);
+        a.safeUntil = ctx.raceTime + 0.95;
+        a.divider = null;
+        a.recoil = 0;
+        a.drag = 0;
+        a.spinOut = 0;
+        const escPos = trackPoint(course, a.x, a.s, 0.12);
+        particles.emitThrusterCloud(escPos, 16, 5.2);
+        particles.emitShockwave(escPos, '#6ef7ff');
+        cb.onSfx('jump', 0.85, isHero(ctx, a));
+        announce(ctx, a, '긴급 회피 탈출!', 'electric');
+      }
+    }
 
     if (a.reboundRow !== null && a.v > 0 && !a.vaulted && a.s >= a.reboundRow - 3.35) {
       a.vaulted = true;
@@ -884,51 +1010,117 @@ export function stepPhysics(ctx: PhysicsContext, dt: number) {
     }
   }
 
-  // Kart-to-Kart Collisions (80% scaled!)
-  for (let i = 0; i < racers.length; i++) {
-    const a = racers[i];
-    if (a.done || a.roll || a.reverse || tyreStop(a) || a.stun > 0) continue;
-    for (let j = i + 1; j < racers.length; j++) {
-      const b = racers[j];
-      if (b.done || b.roll || b.reverse || tyreStop(b) || b.stun > 0) continue;
-      if (Math.abs(a.s - b.s) > 2.6 || Math.abs(a.y - b.y) > 1.0) continue;
-      const dx = a.x - b.x;
-      const dz = a.s - b.s;
-      const d = Math.hypot(dx, dz) || 0.001;
-      const cosine = dz / d;
-      const gap = ((bodySize(a.s, racers.length) + bodySize(b.s, racers.length)) * 1.01) / Math.sqrt(1 - 0.56 * cosine * cosine);
-      if (d >= gap) continue;
+  // =========================================================================
+  // OVERHAULED 3-PASS TRUE-FOOTPRINT KART-TO-KART COLLISION SOLVER!
+  // Zero overlapping/ghosting even against stopped/punctured/stunned cars!
+  // =========================================================================
+  const isIceTrack = !!course.iceSurface || course.grip <= 0.45;
+  const restitution = isIceTrack ? 0.78 : 0.58;
 
-      const nx = dx / d;
-      const nz = dz / d;
-      const push = (gap - d) * 0.52;
-      a.x += nx * push;
-      b.x -= nx * push;
-      a.s = clamp(a.s + nz * push, 0, LENGTH - 0.0001);
-      b.s = clamp(b.s - nz * push, 0, LENGTH - 0.0001);
+  for (let pass = 0; pass < 3; pass++) {
+    for (let i = 0; i < racers.length; i++) {
+      const a = racers[i];
+      if (a.roll) continue;
+      const sizeA = bodySize(a.s, racers.length);
+      const halfWa = 1.12 * sizeA;
+      const halfLa = 1.84 * sizeA;
 
-      const impulse = Math.min(0, (a.vx - b.vx) * nx + (a.v - b.v) * nz) * 0.82;
-      a.vx -= nx * impulse;
-      b.vx += nx * impulse;
+      for (let j = i + 1; j < racers.length; j++) {
+        const b = racers[j];
+        if (b.roll) continue;
+        if (a.done && b.done) continue;
+        if (Math.abs(a.y - b.y) > 1.15) continue;
 
-      if (level && impulse < -4.2 && Math.abs(nz) > 0.62 && Math.min(a.s, b.s) > 14) {
-        const back = a.s < b.s ? a : b;
-        if (back.safeUntil <= ctx.raceTime && back.bodyCool <= ctx.raceTime && back.v > 5) {
-          back.bodyCool = ctx.raceTime + 1.75;
-          if (!blockedByShield(ctx, back)) {
-            back.v *= [1, 0.8, 0.66, 0.54][level];
-            back.drag = 0.28 + 0.09 * level;
-            back.boost = 0;
-            back.hit = 0.52;
-            particles.emitBurst(trackPoint(course, (a.x + b.x) * 0.5, (a.s + b.s) * 0.5, 0.4), '#ffd65c', 9, 4.2, 'spark');
-            cb.onSfx('bodyBump', 0.6, isHero(ctx, back));
-            cb.onSideCut('impact', back, back === a ? b : a);
-            announce(ctx, back, '몸싸움 감속!', 'alarm');
+        const sizeB = bodySize(b.s, racers.length);
+        const halfWb = 1.12 * sizeB;
+        const halfLb = 1.84 * sizeB;
+
+        const dx = a.x - b.x;
+        const dz = a.s - b.s;
+        const sumW = halfWa + halfWb;
+        const sumL = halfLa + halfLb;
+
+        const overlapX = sumW - Math.abs(dx);
+        const overlapS = sumL - Math.abs(dz);
+        if (overlapX <= 0 || overlapS <= 0) continue;
+
+        // Minimum Penetration Axis (Side-by-Side X vs Nose-to-Tail S!)
+        const sideHit = overlapX < overlapS * 0.92;
+        const nx = sideHit ? (dx === 0 ? (a.i < b.i ? -1 : 1) : Math.sign(dx)) : 0;
+        const nz = sideHit ? 0 : (dz === 0 ? (a.i < b.i ? -1 : 1) : Math.sign(dz));
+        const pen = (sideHit ? overlapX : overlapS) + 0.015;
+
+        const aImmobile = a.done > 0 || tyreStop(a) || a.stun > 0;
+        const bImmobile = b.done > 0 || tyreStop(b) || b.stun > 0;
+        const invA = aImmobile ? 0.15 : 1.0;
+        const invB = bImmobile ? 0.15 : 1.0;
+        const invSum = invA + invB;
+
+        // 1) Full positional separation (eliminates clipping/merging across multi-car pileups!)
+        a.x += nx * pen * (invA / invSum);
+        b.x -= nx * pen * (invB / invSum);
+        if (!a.done) a.s = clamp(a.s + nz * pen * (invA / invSum), -8, LENGTH - 0.001);
+        if (!b.done) b.s = clamp(b.s - nz * pen * (invB / invSum), -8, LENGTH - 0.001);
+
+        // 2) Elastic momentum & velocity impulse exchange (computed once on pass 0)
+        if (pass === 0) {
+          const rvx = a.vx - b.vx;
+          const rvz = a.v - b.v;
+          const relVn = rvx * nx + rvz * nz;
+
+          if (relVn < 0) {
+            const jImp = (-(1 + restitution) * relVn) / invSum;
+            if (!aImmobile) {
+              a.vx = clamp(a.vx + nx * jImp * invA, -10.5, 10.5);
+              if (a.guard <= ctx.raceTime) a.v = clamp(a.v + nz * jImp * invA, a.reverse ? -5.5 : 1.6, 25);
+            }
+            if (!bImmobile) {
+              b.vx = clamp(b.vx - nx * jImp * invB, -10.5, 10.5);
+              if (b.guard <= ctx.raceTime) b.v = clamp(b.v - nz * jImp * invB, b.reverse ? -5.5 : 1.6, 25);
+            }
+
+            // Extra lateral ricochet kick when rear-ending a slower/stopped car so it visibly deflects around!
+            if (!sideHit && Math.abs(relVn) > 2.2) {
+              const kickDir = dx === 0 ? (a.i % 2 === 0 ? 1 : -1) : Math.sign(dx);
+              if (!aImmobile) a.vx += kickDir * 1.45;
+              if (!bImmobile) b.vx -= kickDir * 1.45;
+            }
+
+            const severity = Math.abs(relVn);
+            if (severity > 1.35 && Math.min(a.s, b.s) > 4) {
+              const hitPos = trackPoint(course, (a.x + b.x) * 0.5, (a.s + b.s) * 0.5, 0.45);
+              if (a.bodyCool <= ctx.raceTime || b.bodyCool <= ctx.raceTime) {
+                const coolDur = severity > 3.5 ? 0.65 : 0.45;
+                a.bodyCool = Math.max(a.bodyCool, ctx.raceTime + coolDur);
+                b.bodyCool = Math.max(b.bodyCool, ctx.raceTime + coolDur);
+                a.hit = Math.max(a.hit, clamp(severity * 0.14, 0.28, 0.85));
+                b.hit = Math.max(b.hit, clamp(severity * 0.14, 0.28, 0.85));
+                particles.emitBurst(hitPos, isIceTrack ? '#aef4ff' : '#ffd65c', severity > 3.5 ? 12 : 6, 4.8, 'spark');
+                if (severity > 3.6) particles.emitShockwave(hitPos, '#ffbe44');
+                const heroHit = isHero(ctx, a) || isHero(ctx, b);
+                cb.onSfx('bodyBump', clamp(severity * 0.16, 0.42, 0.9), heroHit);
+                if (heroHit && severity > 3.4) cb.onImpactShake(0.18, 'hit');
+              }
+
+              // Heavy rear-end collision speed penalty (when skills active)
+              if (level && !sideHit && severity > 3.4 && Math.min(a.s, b.s) > 12) {
+                const back = a.s < b.s ? a : b;
+                const front = back === a ? b : a;
+                if (!back.done && back.safeUntil <= ctx.raceTime && back.v > 4.5) {
+                  if (!blockedByShield(ctx, back)) {
+                    back.v *= [1, 0.82, 0.68, 0.56][level];
+                    back.drag = Math.max(back.drag, 0.26 + 0.08 * level);
+                    back.boost = 0;
+                    back.recoil = 0.08;
+                    cb.onSideCut('impact', back, front);
+                    announce(ctx, back, '추돌 충격!', 'alarm');
+                  }
+                }
+              }
+            }
           }
         }
       }
-      if (a.v >= 0 && a.guard <= ctx.raceTime) a.v = clamp(a.v - nz * impulse, 1.8, 25);
-      if (b.v >= 0 && b.guard <= ctx.raceTime) b.v = clamp(b.v + nz * impulse, 1.8, 25);
     }
   }
 

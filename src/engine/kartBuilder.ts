@@ -32,7 +32,7 @@ let thrusterJetMat: THREE.MeshBasicMaterial | null = null;
 let sideGasJetMat: THREE.MeshBasicMaterial | null = null;
 let brakeLightMat: THREE.MeshBasicMaterial | null = null;
 
-// Cached Blender 5.3.0 Showroom Tesla Roadster 2.0 / Überturbine GLB prototypes
+// Cached Blender 5.3.0 Showroom Tesla Roadster 2.0 / Überturbine + 8 Pixar Animal Drivers GLB prototypes
 interface PendingBlenderKart {
   car: THREE.Group;
   id: number;
@@ -41,7 +41,10 @@ interface PendingBlenderKart {
 let blenderLoadStarted = false;
 let blenderChassisProto: THREE.Group | null = null;
 let blenderWheelProto: THREE.Group | null = null;
+const blenderDriverProtos: (THREE.Group | null)[] = new Array(DRIVERS.length).fill(null);
+const blenderDriverLoading = new Set<number>();
 const pendingBlenderKarts = new Set<PendingBlenderKart>();
+const pendingBlenderDrivers = new Set<{ car: THREE.Group; id: number }>();
 
 function ensureKartMaterials() {
   if (enamelMats) return;
@@ -601,8 +604,14 @@ function applyBlenderAssetsToKart(car: THREE.Group, id: number, chassisSlot: THR
   if (brakeNode) data.brakeBar = brakeNode;
 
   // Seat 3D animal driver snugly inside the sculpted Blender Roadster cockpit
-  data.driver.position.set(0, 1.25, -0.18);
-  data.driver.scale.setScalar(0.86);
+  const dData = data.driver.userData as { isBlenderDriver?: boolean };
+  if (dData?.isBlenderDriver) {
+    data.driver.position.set(0, 1.32, -0.16);
+    data.driver.scale.setScalar(0.96);
+  } else {
+    data.driver.position.set(0, 1.25, -0.18);
+    data.driver.scale.setScalar(0.86);
+  }
 
   // Upgrade all 4 wheels to Blender 10-spoke Überturbine wheels + Red Calipers
   for (const w of data.tyres) {
@@ -625,6 +634,97 @@ function applyBlenderAssetsToKart(car: THREE.Group, id: number, chassisSlot: THR
     w.pivot.add(wheelClone);
     w.wheel = wheelClone;
   }
+}
+
+function applyBlenderDriverToKart(car: THREE.Group, id: number) {
+  const proto = blenderDriverProtos[id];
+  if (!proto) return;
+  const data = car.userData as KartUserData | undefined;
+  if (!data?.driver) return;
+  const env = getStudioEnvMap();
+
+  data.driver.clear();
+  const clone = proto.clone(true);
+  let headPivot: THREE.Object3D | null = null;
+  const arms: THREE.Object3D[] = [];
+
+  clone.traverse((child) => {
+    if (child.name === 'Driver_Head_Pivot') {
+      headPivot = child;
+      child.rotation.order = 'YXZ';
+    } else if (child.name === 'Driver_Arm_L' || child.name === 'Driver_Arm_R') {
+      arms.push(child);
+    }
+    if ((child as THREE.Mesh).isMesh) {
+      const mesh = child as THREE.Mesh;
+      const mat = mesh.material as THREE.MeshStandardMaterial | undefined;
+      const matName = mat?.name || '';
+      if (mat && 'envMap' in mat) {
+        if (matName.startsWith('GoggleLens')) {
+          mat.transparent = true;
+          mat.opacity = 0.64;
+          mat.depthWrite = false;
+          mat.side = THREE.DoubleSide;
+          mat.roughness = 0.05;
+          mat.envMap = env;
+          mat.envMapIntensity = 1.6;
+          mat.needsUpdate = true;
+          mesh.castShadow = false;
+        } else {
+          const glossy =
+            matName.startsWith('HelmetPaint') ||
+            matName.startsWith('GoggleFrame') ||
+            matName.startsWith('Eye') ||
+            matName.startsWith('NoseGloss') ||
+            matName.startsWith('ChromePart') ||
+            matName.startsWith('SuitDark');
+          if (glossy && !mat.envMap) {
+            mat.envMap = env;
+            mat.envMapIntensity = matName.startsWith('HelmetPaint') ? 1.45 : 1.2;
+            mat.needsUpdate = true;
+          }
+          mesh.castShadow = !matName.startsWith('SuitNeon') && !matName.startsWith('EyeSpark');
+          mesh.receiveShadow = true;
+        }
+      }
+    }
+  });
+
+  data.driver.add(clone);
+  data.driver.position.set(0, 1.32, -0.16);
+  data.driver.scale.setScalar(0.96);
+  data.driver.userData = {
+    isBlenderDriver: true,
+    face: null,
+    head: headPivot || clone,
+    ears: [],
+    arms,
+    scarf: null,
+  };
+}
+
+function ensureBlenderDriverLoaded(id: number) {
+  if (typeof window === 'undefined' || blenderDriverProtos[id] || blenderDriverLoading.has(id)) return;
+  blenderDriverLoading.add(id);
+  const loader = new GLTFLoader();
+  loader
+    .loadAsync(`/assets/drivers3d/driver-${id}.glb`)
+    .then((gltf) => {
+      blenderDriverProtos[id] = gltf.scene;
+      for (const entry of Array.from(pendingBlenderDrivers)) {
+        if (!entry.car.parent) {
+          pendingBlenderDrivers.delete(entry);
+          continue;
+        }
+        if (entry.id === id) {
+          applyBlenderDriverToKart(entry.car, id);
+          pendingBlenderDrivers.delete(entry);
+        }
+      }
+    })
+    .catch((err) => {
+      console.warn(`Blender driver-${id}.glb load failed, keeping fallback:`, err);
+    });
 }
 
 function startLoadingBlenderKartAssets() {
@@ -744,6 +844,16 @@ export function buildTeslariderKart(id: number, root: THREE.Object3D): THREE.Gro
     }
     pendingBlenderKarts.add({ car, id, chassisSlot });
   }
+
+  ensureBlenderDriverLoaded(id);
+  if (blenderDriverProtos[id]) {
+    applyBlenderDriverToKart(car, id);
+  } else {
+    for (const entry of pendingBlenderDrivers) {
+      if (!entry.car.parent) pendingBlenderDrivers.delete(entry);
+    }
+    pendingBlenderDrivers.add({ car, id });
+  }
   return car;
 }
 
@@ -786,11 +896,12 @@ export function animateKart(
   const data = a.obj.userData as KartUserData;
   const { driver, shell, tyres, helm, nitroFlames, driftFlames, jumpJets, sideJet, brakeBar } = data;
   const dData = driver.userData as {
-    face: THREE.Mesh;
-    head: THREE.Group;
+    isBlenderDriver?: boolean;
+    face: THREE.Mesh | null;
+    head: THREE.Object3D;
     ears: THREE.Mesh[];
-    arms: THREE.Mesh[];
-    scarf: THREE.Mesh;
+    arms: THREE.Object3D[];
+    scarf: THREE.Mesh | null;
   };
 
   const mood = moodOf(a, finishers, prizeList, order, raceTime, ready);
@@ -802,13 +913,15 @@ export function animateKart(
   dData.head.rotation.z = stunned ? 0.32 * sin(t * 21) : 0.055 * sin(t * 4 + a.seed);
   dData.head.rotation.x = sad ? 0.14 : stunned ? -0.14 : 0.04 * cos(stride * 0.5);
   dData.head.rotation.y = 0.08 * sin(t * 2 + a.seed);
-  if (dData.face.visible) dData.face.geometry = faceGeo(mood, blink);
+  if (dData.face && dData.face.visible) dData.face.geometry = faceGeo(mood, blink);
 
   const speedRatio = clamp(Math.abs(a.v) / 18, 0.12, 1.5);
-  dData.scarf.rotation.y = 0.24 * sin(t * (5 + speedRatio * 14) + a.seed);
-  dData.scarf.rotation.x = 0.1 + 0.14 * speedRatio + 0.08 * cos(t * 15 + a.seed);
+  if (dData.scarf) {
+    dData.scarf.rotation.y = 0.24 * sin(t * (5 + speedRatio * 14) + a.seed);
+    dData.scarf.rotation.x = 0.1 + 0.14 * speedRatio + 0.08 * cos(t * 15 + a.seed);
+  }
 
-  for (let j = 0; j < 2; j++) {
+  for (let j = 0; j < dData.ears.length; j++) {
     const k = j * 2 - 1;
     const baseZ = a.id === 0 ? 0.12 : a.id === 7 ? 0.42 : 0.22;
     dData.ears[j].rotation.z = -k * (baseZ + (sad ? 0.35 : 0) + 0.08 * cos(stride));
@@ -818,14 +931,22 @@ export function animateKart(
   a.steerVisual += (steer - a.steerVisual) * 0.25;
   helm.rotation.z = -a.steerVisual * 1.75;
   dData.head.rotation.y += a.steerVisual * 0.46;
-  dData.head.rotation.x -= ready ? 0.08 : 0.18;
+  dData.head.rotation.x -= ready ? 0.05 : 0.12;
   driver.rotation.z = -a.steerVisual * 0.18;
 
-  for (let j = 0; j < 2; j++) {
-    const k = j * 2 - 1;
-    dData.arms[j].position.set(0.39 * k, -0.39 - k * 0.08 * a.steerVisual, 0.48);
-    dData.arms[j].rotation.set(-1.24, 0, -0.27 * k);
-    dData.arms[j].scale.set(0.146, 0.31, 0.154);
+  if (dData.isBlenderDriver) {
+    for (let j = 0; j < dData.arms.length; j++) {
+      const k = j === 0 ? -1 : 1;
+      dData.arms[j].rotation.x = k * a.steerVisual * 0.22;
+      dData.arms[j].rotation.z = -a.steerVisual * 0.14;
+    }
+  } else {
+    for (let j = 0; j < dData.arms.length; j++) {
+      const k = j * 2 - 1;
+      dData.arms[j].position.set(0.39 * k, -0.39 - k * 0.08 * a.steerVisual, 0.48);
+      dData.arms[j].rotation.set(-1.24, 0, -0.27 * k);
+      dData.arms[j].scale.set(0.146, 0.31, 0.154);
+    }
   }
 
   for (const w of tyres) {
@@ -900,6 +1021,11 @@ export function animateKart(
   if (a.drifting !== 0 && !reduceMotion && !a.roll && a.spinOut <= 0 && !a.done) {
     a.obj.rotation.y += a.drifting * 0.24 * clamp(a.driftCharge + 0.35, 0, 1);
     a.obj.rotation.z -= a.drifting * 0.08;
+  }
+  // Persistent fishtail yaw & counter-steer visual slip on Ice tracks!
+  if (Math.abs(a.iceSlip) > 0.01 && !reduceMotion && !a.roll && a.spinOut <= 0) {
+    a.obj.rotation.y += a.iceSlip;
+    a.obj.rotation.z -= a.iceSlip * 0.16;
   }
   if (a.slide > 0 && !reduceMotion) {
     const slip = 1 - a.slide / Math.max(0.01, a.slideMax);

@@ -56,8 +56,9 @@ export interface CourseConfig {
   curbB: string;
   railColor: string;
   trimColor: string;
-  grip: number; // 1.0 = normal, 0.42 = ice drift, 1.12 = high grip GP
+  grip: number; // 1.0 = normal, 0.28 = extreme slippery ice chaos, 1.12 = high grip GP
   driftBonus: number; // KartRider corner drift boost multiplier
+  iceSurface?: boolean; // Persistent slippery glacier ice physics & glossy ice-sheet visuals!
   pinballFinish?: boolean; // Narrow funnel finish with pinball bounce bumpers!
   finishHalf?: number;
   waypoints: [number, number][]; // True 2D curved KartRider path (X, Z) with 90° bends, U-turns, loops!
@@ -92,6 +93,14 @@ export interface PadEntity {
   x: number;
   half: number;
   obj: THREE.Object3D;
+}
+
+export interface TrackCollider {
+  wx: number;
+  wz: number;
+  radius: number;
+  sHint: number;
+  kind: 'building' | 'pillar' | 'stand';
 }
 
 export interface RollState {
@@ -153,6 +162,9 @@ export interface RacerState {
   slide: number;
   slideMax: number;
   skid: number;
+  iceSlip: number; // Smooth visual fishtail yaw angle on icy tracks
+  stuckTime: number; // Anti-Stuck Watchdog accumulator (seconds without >= 0.65m progress)
+  stuckRefS: number; // Reference progress s for Anti-Stuck Watchdog
   recoil: number;
   safeUntil: number;
   bodyCool: number;

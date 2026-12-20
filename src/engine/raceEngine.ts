@@ -11,6 +11,7 @@ import type {
   RankRowSnapshot,
   SkillLevel,
   ThirdSubAngle,
+  TrackCollider,
 } from '@/types/game';
 import {
   COURSES,
@@ -28,7 +29,7 @@ import {
 } from './tracks';
 import { SHARED_GEO, addMesh, makeCanvasTexture } from './geometry';
 import { animateKart, buildTeslariderKart, moodLabel, moodOf } from './kartBuilder';
-import { buildCourseTrack } from './trackBuilder';
+import { type OccluderEntry, buildCourseTrack } from './trackBuilder';
 import {
   type PhysicsContext,
   flatLabel,
@@ -129,6 +130,8 @@ export class RaceEngine {
   private garageIndex = 0;
   private garageYaw = 0.65;
   private garagePitch = 0.24;
+  private garageZoom = 1.0;
+  private garageZoomTarget = 1.0;
 
   private particles: ParticleSystem;
   public audio = new AudioEngine();
@@ -151,6 +154,11 @@ export class RaceEngine {
   private prizeList: RacerState[] = [];
   private obstacles: ObstacleEntity[] = [];
   private pads: PadEntity[] = [];
+  private colliders: TrackCollider[] = [];
+  private occluders: OccluderEntry[] = [];
+  private occluderMeshes: THREE.Mesh[] = [];
+  private meshToOccluder = new Map<THREE.Object3D, OccluderEntry>();
+  private raycaster = new THREE.Raycaster();
   private gateGroup: THREE.Group = new THREE.Group();
   private shieldOwner: RacerState | null = null;
 
@@ -406,10 +414,17 @@ export class RaceEngine {
     this.tv.orbitPitch = clamp(this.tv.orbitPitch + dy * 0.0052, -0.28, 0.45);
   }
 
+  // Mouse-wheel smooth zoom in / zoom out (0.48x close-up to 2.25x grand overview!)
+  public zoomCameraView(deltaY: number) {
+    const step = clamp(deltaY, -240, 240);
+    this.tv.userZoomTarget = clamp(this.tv.userZoomTarget * Math.exp(step * 0.0012), 0.48, 2.25);
+  }
+
   public resetCameraOrbit() {
     this.tv.orbitYaw = 0;
     this.tv.orbitPitch = 0;
-    this.showToast('🎥 기본 시점 각도로 복원');
+    this.tv.userZoomTarget = 1.0;
+    this.showToast('🎥 기본 시점 각도·줌 배율로 복원');
     this.pushHud(true);
   }
 
@@ -446,6 +461,7 @@ export class RaceEngine {
     this.spot = null;
     this.tv.orbitYaw = 0;
     this.tv.orbitPitch = 0;
+    this.tv.userZoomTarget = 1.0;
     this.tv.initial = false;
     this.showToast('🎥 1등 그룹 자동 중계 복귀');
     this.pushHud(true);
@@ -515,6 +531,17 @@ export class RaceEngine {
     this.garagePitch = clamp(this.garagePitch + dy * 0.008, 0.08, 0.72);
   }
 
+  public zoomGarage(deltaY: number) {
+    const step = clamp(deltaY, -240, 240);
+    this.garageZoomTarget = clamp(this.garageZoomTarget * Math.exp(step * 0.0012), 0.62, 1.65);
+  }
+
+  public resetGarageView() {
+    this.garageYaw = 0.65;
+    this.garagePitch = 0.24;
+    this.garageZoomTarget = 1.0;
+  }
+
   private rebuildGarageCar() {
     this.garageRoot.clear();
     const car = buildTeslariderKart(this.garageIndex, this.garageRoot);
@@ -566,6 +593,16 @@ export class RaceEngine {
     const built = buildCourseTrack(course, this.scene, this.trackGroup, this.skillLevel, this.ownedResources);
     this.obstacles = built.obstacles;
     this.pads = built.pads;
+    this.colliders = built.colliders;
+    this.occluders = built.occluders;
+    this.occluderMeshes = [];
+    this.meshToOccluder.clear();
+    for (const entry of this.occluders) {
+      for (const m of entry.meshes) {
+        this.occluderMeshes.push(m);
+        this.meshToOccluder.set(m, entry);
+      }
+    }
     this.gateGroup = built.gate;
     this.ownedResources = built.ownedResources;
     this.particles.clear();
@@ -670,6 +707,9 @@ export class RaceEngine {
         slide: 0,
         slideMax: 1,
         skid: 0,
+        iceSlip: 0,
+        stuckTime: 0,
+        stuckRefS: 0,
         recoil: 0,
         safeUntil: 0,
         bodyCool: 0,
@@ -829,6 +869,9 @@ export class RaceEngine {
       reduceMotion: this.reduceMotion,
     });
 
+    // Real-time Camera-to-Focus Building Occlusion Fade-Out (never lets buildings block spectator view!)
+    this.updateBuildingOcclusion(camResult.hero, camResult.isFirstPerson, rawDt);
+
     // Render Main Viewport
     this.renderer.setScissorTest(false);
     this.renderer.setViewport(0, 0, this.widthPx, this.heightPx);
@@ -870,17 +913,72 @@ export class RaceEngine {
     }
   };
 
+  private updateBuildingOcclusion(hero: RacerState | null, isFirstPerson: boolean, dt: number) {
+    if (!this.occluders.length) return;
+    const hitSet = new Set<OccluderEntry>();
+
+    if (!isFirstPerson && this.occluderMeshes.length) {
+      const origin = this.camera.position;
+      const targets: THREE.Vector3[] = [this.tv.look.clone()];
+      if (hero) {
+        const hp = hero.obj.position;
+        targets.push(new THREE.Vector3(hp.x, hp.y + 0.9, hp.z));
+      }
+      const dir = new THREE.Vector3();
+      for (const tgt of targets) {
+        dir.subVectors(tgt, origin);
+        const dist = dir.length();
+        if (dist < 1.2) continue;
+        dir.divideScalar(dist);
+        this.raycaster.set(origin, dir);
+        this.raycaster.near = 0.2;
+        this.raycaster.far = Math.max(0.5, dist - 0.5);
+        const hits = this.raycaster.intersectObjects(this.occluderMeshes, false);
+        for (let i = 0; i < hits.length; i++) {
+          const entry = this.meshToOccluder.get(hits[i].object);
+          if (entry) hitSet.add(entry);
+        }
+      }
+    }
+
+    const fadeRate = 1 - Math.exp(-dt * 14);
+    for (let i = 0; i < this.occluders.length; i++) {
+      const entry = this.occluders[i];
+      const targetOp = hitSet.has(entry) ? 0.14 : 1.0;
+      if (Math.abs(entry.opacity - targetOp) < 0.008) {
+        if (entry.opacity !== targetOp) {
+          entry.opacity = targetOp;
+          const faded = targetOp < 0.98;
+          for (const mat of entry.materials) {
+            mat.opacity = targetOp;
+            mat.transparent = faded;
+            mat.depthWrite = !faded;
+          }
+        }
+        continue;
+      }
+      entry.opacity += (targetOp - entry.opacity) * fadeRate;
+      const faded = entry.opacity < 0.98;
+      for (const mat of entry.materials) {
+        mat.opacity = entry.opacity;
+        mat.transparent = faded;
+        mat.depthWrite = !faded;
+      }
+    }
+  }
+
   private renderGarage(dt: number, t: number) {
     this.labelsCtx.clearRect(0, 0, this.widthPx, this.heightPx);
     this.fxCtx.clearRect(0, 0, this.widthPx, this.heightPx);
     this.garageYaw += dt * 0.34;
-    const r = 5.65;
+    this.garageZoom += (this.garageZoomTarget - this.garageZoom) * (1 - Math.exp(-dt * 12));
+    const r = 5.65 * this.garageZoom;
     this.garageCamera.position.set(
       sin(this.garageYaw) * cos(this.garagePitch) * r,
       0.95 + sin(this.garagePitch) * r,
       cos(this.garageYaw) * cos(this.garagePitch) * r,
     );
-    this.garageCamera.lookAt(0, 0.96, 0);
+    this.garageCamera.lookAt(0, 1.08, 0);
     if (this.garageRoot.children[0]) {
       this.garageRoot.children[0].position.y = 0.03 * sin(t * 2.5);
     }
@@ -898,6 +996,7 @@ export class RaceEngine {
       finishers: this.finishers,
       obstacles: this.obstacles,
       pads: this.pads,
+      colliders: this.colliders,
       raceTime: this.raceTime,
       stormAt: this.stormAt,
       stormCount: this.stormCount,
@@ -1013,11 +1112,12 @@ export class RaceEngine {
           this.phase = 'celebrating';
           this.celebrate = 1.85; // Smooth coasting stop showcase, then opens Results + auto-stops MP4!
           if (!this.confettiPieces.length) this.spawnConfetti();
+          // v4.0 Requirement #3: ALWAYS sound crisp referee end whistle when entire race ends!
+          this.audio.playEndWhistle();
           if (!this.decisiveApplausePlayed) {
             this.decisiveApplausePlayed = true;
             this.audio.playFinishCelebration(true);
           } else {
-            // Applause already played at decisive moment (e.g. 1st / top N / rank K); cleanly stop BGM!
             this.audio.stopRaceMusic();
           }
           this.pushHud(true);
@@ -1488,7 +1588,10 @@ export class RaceEngine {
       activeCameraLabel: getActiveCameraLabel(this.tv),
       watchingName: this.watch ? this.watch.name : null,
       hasSpot: this.spot !== null,
-      hasCustomOrbit: Math.abs(this.tv.orbitYaw) > 0.02 || Math.abs(this.tv.orbitPitch) > 0.02,
+      hasCustomOrbit:
+        Math.abs(this.tv.orbitYaw) > 0.02 ||
+        Math.abs(this.tv.orbitPitch) > 0.02 ||
+        Math.abs(this.tv.userZoomTarget - 1.0) > 0.04,
       cueText: this.cueText,
       cueNote: this.cueNote,
       toastText: performance.now() < this.toastUntil ? this.toastText : '',
