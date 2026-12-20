@@ -1,0 +1,46 @@
+# Race recordings and classroom exports may contain participant names.
+*.mp4
+*.webm
+*.mov
+*.crdownload
+/recordings/
+/rosters/
+/results/
+
+# Local preview exports. Keep the README image and standalone game trackable.
+/*-preview.mp3
+/*-preview.jpg
+/26-12-20-wild-race-expressions.png
+
+# Unpublished local experiments only. Do not ignore future game builds.
+/26-12-20-marble-sprint-3d-all-finish.html
+/26-12-20-marble-sprint-3d-classroom.html
+/26-12-20-marble-sprint-3d-items.html
+/26-12-20-marble-sprint-3d-orbit.html
+/26-12-20-marble-sprint-3d-rhythm.html
+/26-12-20-marble-sprint-3d-wild.html
+
+# Local settings, credentials and OS metadata
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+.DS_Store
+Thumbs.db
+desktop.ini
+.idea/
+.vscode/
+*.log
+*.tmp
+*.swp
+~$*
+
+# Optional local browser checks
+node_modules/
+playwright-report/
+test-results/
+__pycache__/
+.venv/
