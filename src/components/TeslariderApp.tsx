@@ -15,7 +15,7 @@ import {
   VolumeX,
   X,
 } from 'lucide-react';
-import { COURSES, DRIVERS, EXAMPLE_LISTS, LENGTH } from '@/engine/tracks';
+import { COURSES, DRIVERS, EXAMPLE_LISTS } from '@/engine/tracks';
 import { RaceEngine, formatClock, parseRosterInput } from '@/engine/raceEngine';
 import type { HudSnapshot, NameMode, PickMode, SkillLevel } from '@/types/game';
 import SetupPanel from './SetupPanel';
@@ -33,11 +33,12 @@ const INITIAL_HUD: HudSnapshot = {
   courseIndex: 0,
   courseName: COURSES[0].name,
   courseSubtitle: COURSES[0].subtitle,
-  viewMode: 'mixed',
-  thirdSubAngle: 'chase',
-  activeCameraLabel: '혼합 · 자동 중계',
+  viewMode: 'third',
+  thirdSubAngle: 'front',
+  activeCameraLabel: '3인칭 · 정면 중계',
   watchingName: null,
   hasSpot: false,
+  hasCustomOrbit: false,
   cueText: '',
   cueNote: false,
   toastText: '',
@@ -65,6 +66,12 @@ const INITIAL_HUD: HudSnapshot = {
     gap: '',
     progress: 0,
   },
+  pipEvent: {
+    visible: false,
+    label: '',
+    racerName: '',
+    tone: 'alarm',
+  },
   result: {
     open: false,
     summary: '',
@@ -85,7 +92,7 @@ const INITIAL_HUD: HudSnapshot = {
   soundEnabled: true,
   musicStyle: 'trailer',
   musicVol: 68,
-  fxVol: 95,
+  fxVol: 76,
   recordSound: true,
 };
 
@@ -95,6 +102,8 @@ export default function TeslariderApp() {
   const fxRef = useRef<HTMLCanvasElement | null>(null);
   const mapRef = useRef<HTMLCanvasElement | null>(null);
   const engineRef = useRef<RaceEngine | null>(null);
+  const orbitDragRef = useRef<{ x: number; y: number } | null>(null);
+  const [orbitDragging, setOrbitDragging] = useState(false);
 
   const [hud, setHud] = useState<HudSnapshot>(INITIAL_HUD);
   const [nameMode, setNameMode] = useState<NameMode>(0);
@@ -104,6 +113,7 @@ export default function TeslariderApp() {
   const [speedMul, setSpeedMul] = useState<number>(1);
   const [skillLevel, setSkillLevel] = useState<SkillLevel>(2);
   const [slowMo, setSlowMo] = useState<boolean>(true);
+  const [recordArmed, setRecordArmed] = useState<boolean>(false);
   const [mapExpanded, setMapExpanded] = useState<boolean>(false);
   const [mixerOpen, setMixerOpen] = useState<boolean>(false);
   const [garageOpen, setGarageOpen] = useState<boolean>(false);
@@ -206,17 +216,27 @@ export default function TeslariderApp() {
     engineRef.current?.setSlowMo(slowMo);
     setMapExpanded(false);
     setMixerOpen(false);
+    // Start recording automatically only if user pre-armed Recording ON before starting!
+    if (recordArmed && !hud.recording.active) {
+      engineRef.current?.toggleRecording(false);
+    }
     engineRef.current?.startRace(parsed.labels);
   };
 
-  const handleMapClick = (e: React.MouseEvent<HTMLCanvasElement>) => {
-    if (!mapExpanded) {
-      setMapExpanded(true);
+  const handleHeaderRecordClick = () => {
+    if (hud.phase === 'ready') {
+      // Pre-race: strictly ON/OFF toggle — NEVER auto-starts the race!
+      setRecordArmed((prev) => !prev);
       return;
     }
+    // Mid-race: manual start/stop recording
+    engineRef.current?.toggleRecording(false);
+  };
+
+  // REQUIREMENT #7: Clicking ANYWHERE on the minimap immediately focuses the clicked track spot!
+  const handleMapClick = (e: React.MouseEvent<HTMLCanvasElement>) => {
     const rect = e.currentTarget.getBoundingClientRect();
-    const u = Math.max(0, Math.min(1, (e.clientY - rect.top - 14) / Math.max(1, rect.height - 28)));
-    engineRef.current?.jumpToStation(u * LENGTH);
+    engineRef.current?.jumpToMinimapPoint(e.clientX - rect.left, e.clientY - rect.top);
   };
 
   const toggleFullscreen = () => {
@@ -231,8 +251,35 @@ export default function TeslariderApp() {
 
   return (
     <main>
-      {/* 3D WebGL + 2D Nameplates/Speedlines + Confetti Canvases */}
-      <canvas ref={worldRef} id="world" className="stage-canvas" aria-label="테슬라이더 3D 레이스 코스" />
+      {/* 3D WebGL (Left-click drag to rotate view, double-click to reset!) + 2D Overlays */}
+      <canvas
+        ref={worldRef}
+        id="world"
+        className={`stage-canvas interactive-world ${orbitDragging ? 'dragging' : ''}`}
+        aria-label="테슬라이더 3D 레이스 코스 (마우스 좌클릭 드래그로 시점 회전)"
+        onPointerDown={(e) => {
+          if (e.button !== 0 || garageOpen) return;
+          (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+          orbitDragRef.current = { x: e.clientX, y: e.clientY };
+          setOrbitDragging(true);
+        }}
+        onPointerMove={(e) => {
+          if (!orbitDragRef.current || garageOpen) return;
+          engineRef.current?.rotateCameraView(e.clientX - orbitDragRef.current.x, e.clientY - orbitDragRef.current.y);
+          orbitDragRef.current = { x: e.clientX, y: e.clientY };
+        }}
+        onPointerUp={() => {
+          orbitDragRef.current = null;
+          setOrbitDragging(false);
+        }}
+        onPointerCancel={() => {
+          orbitDragRef.current = null;
+          setOrbitDragging(false);
+        }}
+        onDoubleClick={() => {
+          if (!garageOpen) engineRef.current?.resetCameraOrbit();
+        }}
+      />
       <canvas ref={labelsRef} id="labels" className="stage-canvas" />
       <canvas ref={fxRef} id="fx" className="stage-canvas" />
 
@@ -265,11 +312,23 @@ export default function TeslariderApp() {
               </button>
             )}
             <button
-              className={`ghost ${hud.recording.active ? 'rec-on' : ''}`}
-              onClick={() => engineRef.current?.toggleRecording(true)}
-              title="화면과 게임 소리를 MP4로 녹화합니다"
+              className={`ghost ${hud.phase === 'ready' ? (recordArmed ? 'rec-on' : '') : hud.recording.active ? 'rec-on' : ''}`}
+              onClick={handleHeaderRecordClick}
+              aria-pressed={hud.phase === 'ready' ? recordArmed : hud.recording.active}
+              title={
+                hud.phase === 'ready'
+                  ? '경기 시작 전 화면 녹화 ON/OFF를 선택합니다 (레이스 시작 시 자동 녹화)'
+                  : '경기 중 녹화를 시작하거나 중지합니다'
+              }
             >
-              <span style={{ color: '#ff5c7c' }}>●</span> {hud.recording.active ? '녹화 중지' : '화면 녹화'}
+              <span style={{ color: (hud.phase === 'ready' ? recordArmed : hud.recording.active) ? '#ff5c7c' : '#8aa0b8' }}>●</span>{' '}
+              {hud.phase === 'ready'
+                ? recordArmed
+                  ? '화면 녹화 ON'
+                  : '화면 녹화 OFF'
+                : hud.recording.active
+                  ? '녹화 중지'
+                  : '녹화 시작'}
             </button>
             <button
               className={`ghost icon-only ${hud.soundEnabled ? '' : 'rec-on'}`}
@@ -305,6 +364,7 @@ export default function TeslariderApp() {
           speedMul={speedMul}
           skillLevel={skillLevel}
           slowMo={slowMo}
+          recordEnabled={recordArmed}
           onChangeCourse={(idx) => engineRef.current?.setCourse(idx)}
           onChangeNameMode={(m) => setNameMode(m)}
           onChangeRosterText={handleRosterTextChange}
@@ -329,6 +389,7 @@ export default function TeslariderApp() {
             setSlowMo(on);
             engineRef.current?.setSlowMo(on);
           }}
+          onChangeRecordEnabled={(on) => setRecordArmed(on)}
           onReset={handleReset}
           onStart={handleStart}
         />
@@ -356,8 +417,10 @@ export default function TeslariderApp() {
           activeCameraLabel={hud.activeCameraLabel}
           watchingName={hud.watchingName}
           hasSpot={hud.hasSpot}
+          hasCustomOrbit={hud.hasCustomOrbit}
           onSetViewMode={(mode) => engineRef.current?.setViewMode(mode)}
           onCycleThirdAngle={() => engineRef.current?.cycleThirdSubAngle()}
+          onResetOrbit={() => engineRef.current?.resetCameraOrbit()}
           onResumeAuto={() => engineRef.current?.resumeAutoFollow()}
         />
       )}
@@ -432,12 +495,17 @@ export default function TeslariderApp() {
 
             <div className="panel map-card">
               <div className="row">
-                <h2 style={{ cursor: 'pointer' }} onClick={() => setMapExpanded((v) => !v)}>
-                  <MapIcon size={15} color="#ffdb4d" /> {mapExpanded ? '전체 코스 지도' : '미니맵 ↗'}
+                <h2 style={{ cursor: 'pointer' }} onClick={() => setMapExpanded((v) => !v)} title="미니맵 확대/축소">
+                  <MapIcon size={15} color="#ffdb4d" /> {mapExpanded ? '전체 코스 지도 ↙' : '미니맵 확대 ↗'}
                 </h2>
                 <span style={{ fontSize: 12, fontWeight: 900, color: '#53f6e2' }}>{hud.percentText}</span>
               </div>
-              <canvas ref={mapRef} className="map-canvas" onClick={handleMapClick} />
+              <canvas
+                ref={mapRef}
+                className="map-canvas"
+                title="클릭한 트랙 지점으로 카메라 이동"
+                onClick={handleMapClick}
+              />
             </div>
 
             <div className="panel board-card">
@@ -479,6 +547,19 @@ export default function TeslariderApp() {
       )}
 
       {/* Bottom Race Control Bar & Live Battle Split */}
+      {!garageOpen && hud.pipEvent.visible && (
+        <button
+          className={`pip-frame tone-${hud.pipEvent.tone}`}
+          onClick={() => engineRef.current?.focusPipRacer()}
+          title="클릭하면 해당 이벤트 차량을 메인 화면으로 추적합니다"
+        >
+          <span className="pip-header">
+            <span className="pip-dot">●</span> EVENT CAM · {hud.pipEvent.racerName}
+          </span>
+          <span className="pip-footer">{hud.pipEvent.label}</span>
+        </button>
+      )}
+
       {!garageOpen && (hud.phase === 'running' || hud.phase === 'paused' || hud.phase === 'count') && (
         <div className="panel race-bar">
           {hud.split.visible && (
@@ -563,7 +644,10 @@ export default function TeslariderApp() {
         result={hud.result}
         hasClip={hud.recording.hasClip}
         onBackToSetup={() => engineRef.current?.stopToSetup()}
-        onRestart={() => engineRef.current?.restartRace()}
+        onRestart={() => {
+          if (recordArmed && !hud.recording.active) engineRef.current?.toggleRecording(false);
+          engineRef.current?.restartRace();
+        }}
         onDownloadClip={() => engineRef.current?.recorder.download()}
       />
 

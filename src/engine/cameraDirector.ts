@@ -1,6 +1,16 @@
 import * as THREE from 'three';
 import type { CameraViewMode, CourseConfig, RacePhase, RacerState, ThirdSubAngle } from '@/types/game';
-import { LENGTH, bodySize, clamp, trackBank, trackCx, trackHeight, trackMedian, trackPoint, trackSlope, trackTurn, trackWidth } from './tracks';
+import {
+  LENGTH,
+  bodySize,
+  clamp,
+  trackFrame,
+  trackHeight,
+  trackMedian,
+  trackPoint,
+  trackWidth,
+  trackYaw,
+} from './tracks';
 import type { KartUserData } from './kartBuilder';
 import { computeCarHeading } from './kartBuilder';
 
@@ -45,13 +55,16 @@ export interface CameraDirectorState {
   look: THREE.Vector3;
   focus: number;
   camRange: number;
+  orbitYaw: number;
+  orbitPitch: number;
   hiddenDriverId: RacerState | null;
 }
 
+// REQUIREMENT #2: Default view mode = 3인칭 관람 · 정면 중계!
 export function createCameraState(): CameraDirectorState {
   return {
-    viewMode: 'mixed',
-    thirdSubAngle: 'chase',
+    viewMode: 'third',
+    thirdSubAngle: 'front',
     shot: 'grid',
     since: 0,
     until: 0,
@@ -71,6 +84,8 @@ export function createCameraState(): CameraDirectorState {
     look: new THREE.Vector3(),
     focus: 0,
     camRange: 12,
+    orbitYaw: 0,
+    orbitPitch: 0,
     hiddenDriverId: null,
   };
 }
@@ -94,6 +109,8 @@ export function resetCameraState(tv: CameraDirectorState, camera: THREE.Perspect
   tv.side = 1;
   tv.initial = false;
   tv.trackX = null;
+  tv.orbitYaw = 0;
+  tv.orbitPitch = 0;
   camera.up.set(0, 1, 0);
 }
 
@@ -105,9 +122,9 @@ function setDriverVisible(racer: RacerState, visible: boolean) {
 export function getActiveCameraLabel(tv: CameraDirectorState): string {
   if (tv.viewMode === 'first') return '1인칭 콕핏';
   if (tv.viewMode === 'third') {
-    if (tv.thirdSubAngle === 'front') return '3인칭 · 정면';
-    if (tv.thirdSubAngle === 'drone') return '3인칭 · 항공';
-    return '3인칭 · 추적';
+    if (tv.thirdSubAngle === 'front') return '3인칭 · 정면 중계';
+    if (tv.thirdSubAngle === 'drone') return '3인칭 · 항공 시점';
+    return '3인칭 · 후방 추적';
   }
   const sub = CAMERA_LABELS[tv.shot] || '자동 중계';
   return `혼합 · ${sub}`;
@@ -159,8 +176,9 @@ export function directCameraFrame(params: {
   } = params;
 
   const ready = phase === 'ready';
-  const paceLeader = order[Math.min(finishers.length, Math.max(0, order.length - 1))] || racers[0] || null;
-  const active = watch || paceLeader;
+  // Requirement #8: Always prioritize the 1st-place leading group (first unfinished racer, or overall winner during finish!)
+  const leadGroupCar = order[Math.min(finishers.length, Math.max(0, order.length - 1))] || racers[0] || null;
+  const active = watch || leadGroupCar;
 
   if (tv.tag === 'roll' && tv.hero?.roll && realTime < tv.until) {
     tv.until = Math.max(tv.until, realTime + 0.26);
@@ -169,7 +187,7 @@ export function directCameraFrame(params: {
 
   let hero: RacerState | null = active;
   let other: RacerState | null = null;
-  let kind = 'chase';
+  let kind = 'front';
   let remaining = active ? LENGTH - active.s : LENGTH;
   const holdFinish = !!tv.lastCar && realTime - tv.lastFinish < 0.55;
 
@@ -179,15 +197,13 @@ export function directCameraFrame(params: {
     kind = 'front';
   } else if (phase === 'celebrating') {
     kind = 'celebrate';
-    hero = finishers[finishers.length - 1] || active;
+    hero = finishers[0] || active;
   } else if (tv.viewMode === 'first') {
-    // Pure 1st-Person Cockpit View
     kind = 'fpv';
   } else if (tv.viewMode === 'third') {
-    // Pure 3rd-Person View (default KartRider chase + sub-angles)
     kind = tv.thirdSubAngle;
   } else {
-    // Mixed 1st + 3rd Person KartRider Broadcast!
+    // Mixed 1st + 3rd Person Broadcast (focused on 1st-place group!)
     if (!watch && holdFinish) {
       kind = 'line';
       hero = tv.lastCar;
@@ -201,15 +217,13 @@ export function directCameraFrame(params: {
       hero = tv.hero;
       if (tv.rival && !tv.rival.done && Math.abs(tv.rival.s - hero.s) < 4.8) other = tv.rival;
     } else if (active.boost > 0.35 && active.s > 22 && remaining > 22 && !active.roll) {
-      // Adrenaline 1st-person cockpit cut when hitting Nitro Boost!
       kind = 'fpv';
     } else if (remaining <= 38) {
       kind = 'sprint';
     } else if (active.s < 16) {
       kind = 'pack';
     } else {
-      // Alternating KartRider broadcast angles mixing 3rd-person & 1st-person cockpit!
-      const views = ['chase', 'fpv', 'sweep', 'chase', 'drone', 'fpv', 'front'];
+      const views = ['front', 'chase', 'fpv', 'sweep', 'front', 'drone', 'fpv'];
       tv.sector = Math.max(tv.sector, Math.floor((active.s - 16) / 26));
       kind = views[tv.sector % views.length];
       if (views.includes(tv.shot) && realTime - tv.since < 1.35) kind = tv.shot;
@@ -232,11 +246,8 @@ export function directCameraFrame(params: {
 
   const isFirstPerson = kind === 'fpv' && !!hero && !ready;
 
-  // Hide only the watched driver mesh while inside 1st-person cockpit so the helmet never blocks the lens!
   if (isFirstPerson && hero) {
-    if (tv.hiddenDriverId && tv.hiddenDriverId !== hero) {
-      setDriverVisible(tv.hiddenDriverId, true);
-    }
+    if (tv.hiddenDriverId && tv.hiddenDriverId !== hero) setDriverVisible(tv.hiddenDriverId, true);
     setDriverVisible(hero, false);
     tv.hiddenDriverId = hero;
   } else if (tv.hiddenDriverId) {
@@ -247,22 +258,20 @@ export function directCameraFrame(params: {
   const aspect = Math.max(0.28, (widthPx - leftInset - rightInset) / Math.max(1, heightPx));
 
   // =========================================================================
-  // 1ST-PERSON COCKPIT / HOOD VIEW (KartRider Immersive Driver POV!)
+  // 1ST-PERSON COCKPIT VIEW (Curved Track Aware!)
   // =========================================================================
   if (isFirstPerson && hero) {
     const size = bodySize(hero.s, racers.length);
     const heading = computeCarHeading(course, hero);
-    const slopeAng = -Math.atan(trackSlope(course, hero.s));
-    const bankAng = Math.atan(trackBank(course, hero.s));
     const forwardX = sin(heading);
     const forwardZ = cos(heading);
 
-    // Mount camera at driver eye height right behind the steering wheel & windshield
     const carBase = trackPoint(course, hero.x, hero.s, hero.y + 0.016);
-    const eyeUp = 1.44 * size;
-    const eyeBack = -0.18 * size;
-    const vibe = reduceMotion ? 0 : 0.015 * sin(hero.s * 7.5);
-    const shakeAmt = !reduceMotion && impactShakeLeft > 0 ? impactShakeLeft * 0.24 : 0;
+    // P2 FIX: Slightly higher & further forward cockpit mount so spin-out wings never clip the lens!
+    const eyeUp = (hero.spinOut > 0 ? 1.72 : 1.54) * size;
+    const eyeBack = 0.08 * size;
+    const vibe = reduceMotion ? 0 : 0.012 * sin(hero.s * 7.5);
+    const shakeAmt = !reduceMotion && impactShakeLeft > 0 ? impactShakeLeft * 0.18 : 0;
 
     tv.eye.set(
       carBase.x + forwardX * eyeBack + (Math.random() - 0.5) * shakeAmt,
@@ -270,9 +279,21 @@ export function directCameraFrame(params: {
       carBase.z + forwardZ * eyeBack,
     );
 
-    const lookS = Math.min(LENGTH + 20, hero.s + 14);
-    const lookX = hero.x + hero.vx * 0.25 + (hero.drifting ? hero.drifting * 1.15 : 0);
+    const lookS = Math.min(LENGTH + 20, hero.s + 13);
+    const lookX = hero.x + hero.vx * 0.22 + (hero.drifting ? hero.drifting * 1.1 : 0);
     trackPoint(course, lookX, lookS, hero.y + 0.85 * size, tv.aim);
+
+    // Apply user left-click drag head-look offset inside 1st-person cockpit!
+    if (tv.orbitYaw !== 0 || tv.orbitPitch !== 0) {
+      const lookYaw = heading + clamp(tv.orbitYaw, -1.35, 1.35);
+      const lookPitch = clamp(-tv.orbitPitch, -0.35, 0.45);
+      const d = 14;
+      tv.aim.set(
+        tv.eye.x + sin(lookYaw) * cos(lookPitch) * d,
+        tv.eye.y + sin(lookPitch) * d,
+        tv.eye.z + cos(lookYaw) * cos(lookPitch) * d,
+      );
+    }
 
     if (cut || !tv.initial) {
       camera.position.copy(tv.eye);
@@ -284,7 +305,6 @@ export function directCameraFrame(params: {
       tv.look.lerp(tv.aim, f);
     }
 
-    // Dynamic Speed-Reactive FOV (58° normal -> up to 76° during Nitro Boost!)
     const speedRatio = clamp((hero.v - 8) / 15, 0, 1);
     const boostFov = hero.boost > 0 ? 11 : hero.miniBoost > 0 ? 6 : 0;
     const targetFov = 58 + speedRatio * 8 + boostFov;
@@ -294,9 +314,8 @@ export function directCameraFrame(params: {
     camera.up.set(0, 1, 0);
     camera.lookAt(tv.look);
     if (!reduceMotion) {
-      const cockpitRoll = bankAng * 0.65 - hero.steerVisual * 0.08 + (hero.drifting ? -hero.drifting * 0.05 : 0);
-      camera.rotateZ(cockpitRoll + (impactShakeLeft > 0 ? sin(realTime * 48) * 0.04 * impactShakeLeft : 0));
-      void slopeAng;
+      const cockpitRoll = -hero.steerVisual * 0.075 + (hero.drifting ? -hero.drifting * 0.05 : 0);
+      camera.rotateZ(cockpitRoll + (impactShakeLeft > 0 ? sin(realTime * 48) * 0.038 * impactShakeLeft : 0));
     }
     camera.updateMatrixWorld();
     tv.focus = Math.min(LENGTH, hero.s);
@@ -310,9 +329,9 @@ export function directCameraFrame(params: {
   }
 
   // =========================================================================
-  // 3RD-PERSON & BROADCAST CAMERA ANGLES (KartRider Dynamic Chase + Cuts!)
+  // 3RD-PERSON & FRONT BROADCAST CAMERA (Curved Track Aware via trackYaw!)
   // =========================================================================
-  const speedBoostFov = hero && !ready ? (hero.boost > 0 ? 9 : hero.miniBoost > 0 ? 4.5 : 0) : 0;
+  const speedBoostFov = hero && !ready ? (hero.boost > 0 ? 8 : hero.miniBoost > 0 ? 4 : 0) : 0;
   const targetFov = (kind === 'chase' || kind === 'sprint' ? 50 : 46) + speedBoostFov;
   if (Math.abs(camera.fov - targetFov) > 0.05) {
     camera.fov += (targetFov - camera.fov) * (1 - Math.exp(-dt * 8));
@@ -322,22 +341,26 @@ export function directCameraFrame(params: {
   const age = realTime - tv.since;
   const wide = kind === 'grid' || kind === 'front' || kind === 'pack';
   const delta = kind === 'celebrate' ? clamp(1.25 - celebrate, 0, 1.25) : 0;
-  const through = hero?.done && kind === 'line' ? Math.min(3.6, Math.max(0, (realTime - tv.lastFinish) * 5.25)) : 0;
-  if (kind === 'front' && spot === null && hero) tv.focus = clamp(tv.focus, hero.s - 3, hero.s + 3);
 
-  let s = wide || !hero ? tv.focus : hero.s + (kind === 'celebrate' ? delta * 2.1 : through);
-  let lane = wide || !hero ? 0 : hero.x;
+  if (spot !== null) {
+    tv.focus = spot;
+  } else if (kind === 'front' && hero) {
+    tv.focus = tv.initial ? tv.focus + (hero.s - tv.focus) * (1 - Math.exp(-dt * 12)) : hero.s;
+  }
+
+  let s = spot !== null ? spot : wide || !hero ? tv.focus : hero.s;
+  let lane = spot !== null || wide || !hero ? 0 : hero.x;
   let up = wide ? 1.04 : 0.92 + Math.min(1.3, (hero?.y || 0) * 0.62);
-  if (other && hero) {
+  if (other && hero && spot === null) {
     lane += 0.42 * (other.x - lane);
     s += 0.4 * (other.s - s);
   }
-  if (!wide) tv.focus = Math.min(LENGTH, s);
+  if (spot === null && !wide) tv.focus = Math.min(LENGTH + 14, s);
 
-  let angle = 0;
+  let angle = 0; // 0 = looking back at cars from front along +tangent; PI = behind cars chasing forward!
   let lift = 0.44;
-  let span = 12.2;
-  let minimum = 11.8;
+  let span = 12.6;
+  let minimum = 12.2;
   let roll = 0;
 
   if (kind === 'grid') {
@@ -345,24 +368,22 @@ export function directCameraFrame(params: {
     span = 10.6;
     up = 1.38;
   } else if (kind === 'front' || kind === 'pack') {
-    angle = Math.atan(trackTurn(course, s) * 0.21);
-    s -= 0.8;
+    s = clamp(s - 0.6, -4, LENGTH + 16);
     span *= 1 - 0.095 * zoom;
     if (spot !== null) {
-      span = Math.max(span, (trackWidth(course, s) * 2 + 3) / aspect);
-      lift = 0.74;
+      span = Math.max(span, (trackWidth(course, s) * 2 + 4) / aspect);
+      lift = 0.66;
     } else if (kind === 'front' && hero) {
-      const target = hero.x * clamp((trackWidth(course, s) - 5) / 4, 0, 0.88);
+      const target = hero.x * clamp((trackWidth(course, s) - 5) / 4, 0, 0.85);
       tv.trackX = cut || tv.trackX == null ? target : tv.trackX + (target - tv.trackX) * (1 - Math.exp(-dt * 8));
       lane = tv.trackX;
-      span = Math.max(span, (2 * Math.abs(hero.x - lane) + 4.5) / aspect);
+      span = Math.max(span, (2 * Math.abs(hero.x - lane) + 4.8) / aspect);
     }
     if (kind === 'pack') {
       lift = 0.34 + clamp(s / 16, 0, 1) * 0.14;
       span = 11.8;
     }
   } else if (kind === 'chase') {
-    // Signature KartRider 3rd-Person Dynamic Chase Camera!
     const driftSwing = hero ? hero.drifting * 0.14 : 0;
     angle = PI - driftSwing;
     lift = 0.36;
@@ -374,14 +395,14 @@ export function directCameraFrame(params: {
     roll = hero ? -hero.drifting * 0.025 : 0;
   } else if (kind === 'drone') {
     angle = PI + 0.26;
-    lift = 0.88;
-    span = 14.2;
-    minimum = 11.4;
-    s += 1.75;
-    lane *= trackMedian(course, s) > 0 ? 0.9 : 0.6;
+    lift = 0.86;
+    span = 14.5;
+    minimum = 11.6;
+    s += 1.5;
+    lane *= 0.65;
     up = 0.44;
   } else if (kind === 'sweep') {
-    angle = -0.95 + 0.16 * Math.min(3.3, age);
+    angle = -0.92 + 0.16 * Math.min(3.3, age);
     lift = 0.335;
     span = 7.2;
     minimum = 8.0;
@@ -421,40 +442,41 @@ export function directCameraFrame(params: {
     span = 6.8 - 2.4 * push;
     minimum = 5.5;
     up = 0.94;
-    s += hero?.done ? 0 : Math.min(1.12, remaining * 0.32);
   } else if (kind === 'celebrate') {
-    angle = 0.85 - delta * 0.88;
-    span = 5.2;
-    minimum = 5.5;
-    lift = 0.255;
+    angle = 0.72 - delta * 0.78;
+    span = 6.2;
+    minimum = 6.4;
+    lift = 0.27;
     up = 1.02;
   }
 
-  const theta = angle + (wide ? 0 : Math.atan(trackTurn(course, s)));
+  // TRUE CURVED-TRACK ORIENTATION + User Left-Click Drag 360° Free Orbit!
+  const theta = angle + trackYaw(course, s) + tv.orbitYaw;
+  const effLift = clamp(lift + tv.orbitPitch, 0.08, 0.94);
   const h = Math.max(span, minimum / aspect);
   tv.camRange = h;
   const dist = h / (2 * Math.tan((camera.fov * PI) / 360));
-  const flat = dist * Math.sqrt(Math.max(0.01, 1 - lift * lift));
+  const flat = dist * Math.sqrt(Math.max(0.01, 1 - effLift * effLift));
 
-  tv.aim.set(trackCx(course, s) + lane, trackHeight(course, s, lane) + up, s);
-  tv.eye.set(tv.aim.x + sin(theta) * flat, tv.aim.y + lift * dist, tv.aim.z + cos(theta) * flat);
+  trackPoint(course, lane, s, up, tv.aim);
+  tv.eye.set(tv.aim.x + sin(theta) * flat, tv.aim.y + effLift * dist, tv.aim.z + cos(theta) * flat);
 
-  const ground = trackHeight(course, tv.eye.z, clamp(tv.eye.x - trackCx(course, tv.eye.z), -trackWidth(course, tv.eye.z), trackWidth(course, tv.eye.z)));
-  tv.eye.y = Math.max(tv.eye.y, ground + 1.65);
+  const ground = trackHeight(course, s, lane);
+  tv.eye.y = Math.max(tv.eye.y, ground + 1.85);
 
-  // Subtle camera impact shake
   if (!reduceMotion && impactShakeLeft > 0) {
-    const k = impactShakeLeft * 0.32;
+    const k = impactShakeLeft * 0.3;
     tv.eye.x += (Math.random() - 0.5) * k;
     tv.eye.y += (Math.random() - 0.5) * k;
   }
 
-  if (cut || wide || !tv.initial || phase === 'celebrating') {
+  const userOrbiting = Math.abs(tv.orbitYaw) > 0.001 || Math.abs(tv.orbitPitch) > 0.001;
+  if (cut || !tv.initial || spot !== null) {
     camera.position.copy(tv.eye);
     tv.look.copy(tv.aim);
     tv.initial = true;
   } else {
-    const f = 1 - Math.exp(-dt * (kind === 'line' ? 23 : 15));
+    const f = 1 - Math.exp(-dt * (userOrbiting ? 26 : kind === 'line' ? 20 : 12));
     camera.position.lerp(tv.eye, f);
     tv.look.lerp(tv.aim, f);
   }
@@ -463,16 +485,31 @@ export function directCameraFrame(params: {
   if (roll && !reduceMotion) camera.rotateZ(roll);
   camera.updateMatrixWorld();
 
-  const closeLens = ['impact', 'pass', 'battle', 'line', 'celebrate', 'roll'].includes(kind);
-  const beyond = Math.abs(tv.eye.x - trackCx(course, tv.eye.z)) > trackWidth(course, tv.eye.z) - 0.3;
   for (const node of trackGroup.children) {
-    if (node.userData.rail) {
-      node.visible = !(beyond && (closeLens || kind === 'sweep' || kind === 'dash') && node.userData.rail === Math.sign(tv.eye.x - trackCx(course, tv.eye.z)));
-    }
-    if (node.userData.finishPost) {
-      node.visible = !['line', 'celebrate'].includes(kind);
-    }
+    if (node.userData.rail) node.visible = true;
+    if (node.userData.finishPost) node.visible = !['line', 'celebrate'].includes(kind);
   }
 
   return { hero, kind, isFirstPerson: false };
+}
+
+// =========================================================================
+// REQUIREMENT #8: LIVE EVENT PiP SECONDARY CAMERA!
+// Aims closely at any racer triggering a dramatic event anywhere on track!
+// =========================================================================
+export function aimPipCamera(
+  pipCamera: THREE.PerspectiveCamera,
+  course: CourseConfig,
+  racer: RacerState,
+  tSec: number,
+) {
+  const fr = trackFrame(course, racer.s);
+  const aim = trackPoint(course, racer.x, racer.s, racer.y + 0.95);
+  // Dynamic front-3/4 broadcast close-up rotating slightly around the event racer!
+  const az = fr.yaw + 0.55 + 0.25 * sin(tSec * 2.4);
+  const dist = 6.2;
+  const lift = 2.6;
+  pipCamera.position.set(aim.x + sin(az) * dist, aim.y + lift, aim.z + cos(az) * dist);
+  pipCamera.lookAt(aim);
+  pipCamera.updateMatrixWorld();
 }

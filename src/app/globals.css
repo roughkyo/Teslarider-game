@@ -76,6 +76,16 @@ button:active {
   z-index: 0;
 }
 
+#world.interactive-world {
+  pointer-events: auto;
+  cursor: grab;
+  touch-action: none;
+}
+
+#world.interactive-world.dragging {
+  cursor: grabbing;
+}
+
 #labels {
   z-index: 1;
 }
@@ -241,7 +251,7 @@ button:active {
   width: clamp(318px, 24.5vw, 386px);
   max-height: calc(100dvh - var(--top) - 2 * var(--edge));
   overflow-y: auto;
-  padding: 18px;
+  padding: 14px 16px;
   z-index: 4;
   scrollbar-width: thin;
   scrollbar-color: #46617f transparent;
@@ -249,7 +259,7 @@ button:active {
 
 .setup-panel h1 {
   margin: 0;
-  font-size: 18px;
+  font-size: 17px;
   font-weight: 900;
   display: flex;
   align-items: center;
@@ -257,7 +267,7 @@ button:active {
 }
 
 .field {
-  margin-top: 12px;
+  margin-top: 9px;
 }
 
 .field label,
@@ -696,10 +706,10 @@ select option {
 
 .map-canvas {
   width: 100%;
-  height: clamp(150px, 31vh, 380px);
+  height: clamp(140px, 24vh, 220px);
   display: block;
   margin-top: 8px;
-  cursor: pointer;
+  cursor: crosshair;
 }
 
 .side-rail.expanded .map-canvas {
@@ -710,9 +720,9 @@ select option {
 }
 
 .ranks-list {
-  margin-top: 8px;
+  margin-top: 6px;
   overflow-y: auto;
-  max-height: min(30vh, 310px);
+  max-height: min(27vh, 224px);
   scrollbar-width: thin;
   scrollbar-color: #46617f transparent;
 }
@@ -727,7 +737,7 @@ select option {
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 6px 4px;
+  padding: 4.5px 4px;
   border-top: 1px solid rgba(255, 255, 255, 0.08);
   text-align: left;
   border-radius: 7px;
@@ -1056,6 +1066,65 @@ select option {
   border: 1px solid rgba(255, 219, 77, 0.4);
 }
 
+/* Live Event PiP Frame Overlay (matches WebGL scissor box at right:var(--edge), bottom:var(--edge)) */
+.pip-frame {
+  position: fixed;
+  right: var(--edge);
+  bottom: var(--edge);
+  width: 264px;
+  height: 158px;
+  z-index: 4;
+  border-radius: 12px;
+  border: 2px solid #ff6b4a;
+  background: transparent;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  align-items: stretch;
+  overflow: hidden;
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.55);
+}
+
+.pip-frame:hover {
+  background: transparent;
+  transform: scale(1.015);
+}
+
+.pip-frame.tone-attack {
+  border-color: #ffbe3d;
+}
+
+.pip-frame.tone-electric {
+  border-color: #53f6e2;
+}
+
+.pip-header {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 9px;
+  background: rgba(8, 16, 30, 0.84);
+  font-size: 11px;
+  font-weight: 900;
+  color: #fff;
+  text-align: left;
+}
+
+.pip-dot {
+  color: #ff4f6d;
+}
+
+.pip-footer {
+  padding: 4px 9px;
+  background: rgba(8, 16, 30, 0.82);
+  font-size: 11.5px;
+  font-weight: 800;
+  color: var(--yellow);
+  text-align: left;
+}
+
+/* Media Toast */
 .media-toast {
   position: fixed;
   right: 16px;

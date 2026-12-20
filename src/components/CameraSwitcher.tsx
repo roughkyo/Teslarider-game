@@ -11,8 +11,10 @@ interface CameraSwitcherProps {
   activeCameraLabel: string;
   watchingName: string | null;
   hasSpot: boolean;
+  hasCustomOrbit: boolean;
   onSetViewMode: (mode: CameraViewMode) => void;
   onCycleThirdAngle: () => void;
+  onResetOrbit: () => void;
   onResumeAuto: () => void;
 }
 
@@ -56,11 +58,16 @@ export default function CameraSwitcher(props: CameraSwitcherProps) {
       </div>
 
       <div className="camera-sub-row">
-        <span>단축키 [1·2·3 / V]</span>
+        <span>단축키 [1·2·3 / V] · 좌클릭 드래그 회전</span>
         <div className="cluster" style={{ gap: 6 }}>
           {props.viewMode === 'third' && (
             <button className="sub-angle-btn" onClick={props.onCycleThirdAngle}>
               각도: {SUB_LABELS[props.thirdSubAngle]} ⇄
+            </button>
+          )}
+          {props.hasCustomOrbit && (
+            <button className="sub-angle-btn" style={{ color: '#53f6e2' }} onClick={props.onResetOrbit}>
+              각도 복원
             </button>
           )}
           {(props.watchingName || props.hasSpot) && (

@@ -19,14 +19,14 @@ import {
   bodySize,
   clamp,
   dividerX,
+  getTrackBounds,
+  nearestStationToWorld,
   trackBank,
-  trackCx,
-  trackHeight,
-  trackMedian,
   trackPoint,
   trackWidth,
+  trackYaw,
 } from './tracks';
-import { SHARED_GEO, addMesh, getMaterial, makeCanvasTexture } from './geometry';
+import { SHARED_GEO, addMesh, makeCanvasTexture } from './geometry';
 import { animateKart, buildTeslariderKart, moodLabel, moodOf } from './kartBuilder';
 import { buildCourseTrack } from './trackBuilder';
 import {
@@ -39,6 +39,7 @@ import {
 } from './physics';
 import {
   type CameraDirectorState,
+  aimPipCamera,
   createCameraState,
   directCameraFrame,
   getActiveCameraLabel,
@@ -114,7 +115,8 @@ export class RaceEngine {
 
   private renderer: THREE.WebGLRenderer;
   private scene = new THREE.Scene();
-  private camera = new THREE.PerspectiveCamera(48, 1, 0.1, 280);
+  private camera = new THREE.PerspectiveCamera(48, 1, 0.1, 320);
+  private pipCamera = new THREE.PerspectiveCamera(44, 264 / 162, 0.1, 200);
   private trackGroup = new THREE.Group();
   private actorsGroup = new THREE.Group();
   private ownedResources: { dispose: () => void }[] = [];
@@ -157,6 +159,12 @@ export class RaceEngine {
   private reactTo: RacerState | null = null;
   private reactUntil = 0;
 
+  // Live Event PiP Secondary Camera State (Requirement #8)
+  private pipRacer: RacerState | null = null;
+  private pipLabel = '';
+  private pipTone: 'attack' | 'alarm' | 'electric' = 'alarm';
+  private pipUntil = 0;
+
   private raceTime = 0;
   private realTime = 0;
   private countdown = 0;
@@ -184,6 +192,7 @@ export class RaceEngine {
   private impactEnd = 0;
   private impactKind: '' | 'hit' | 'storm' | 'boost' = '';
   private eventName = '';
+  private decisiveApplausePlayed = false;
 
   private confettiPieces: ConfettiPiece[] = [];
   private shadowMat: THREE.MeshBasicMaterial;
@@ -198,6 +207,9 @@ export class RaceEngine {
   private heightPx = 720;
   private reduceMotion = false;
   private disposed = false;
+
+  // Cached minimap projection bounds for exact click-to-world inverse mapping!
+  private mapProjection = { ox: 0, oz: 0, scale: 1, padX: 16, padY: 16, drawW: 100, drawH: 100 };
 
   private onHudUpdate: (snap: HudSnapshot) => void;
 
@@ -223,7 +235,6 @@ export class RaceEngine {
       preserveDrawingBuffer: true,
     });
 
-    // Main Scene Lighting
     const amb = new THREE.HemisphereLight(0xfff5e6, 0x748aa8, 1.65);
     const sun = new THREE.DirectionalLight(0xfff5e0, 2.25);
     const rim = new THREE.DirectionalLight(0xa3dcff, 1.45);
@@ -231,7 +242,7 @@ export class RaceEngine {
     rim.position.set(6, 7, -10);
     this.scene.add(amb, sun, rim, this.trackGroup, this.actorsGroup);
 
-    // Garage Scene Setup
+    // Garage Exhibit Scene
     this.garageScene.background = new THREE.Color('#071122');
     const gAmb = new THREE.HemisphereLight(0xffffff, 0x263f63, 1.8);
     const gKey = new THREE.DirectionalLight(0xfff7e6, 2.3);
@@ -322,6 +333,7 @@ export class RaceEngine {
   // =========================================================================
   public setCourse(idx: number) {
     this.courseIndex = ((idx % COURSES.length) + COURSES.length) % COURSES.length;
+    this.audio.preloadCourseBgm(this.courseIndex);
     this.audio.courseToneOffset = COURSES[this.courseIndex].toneOffset;
     this.spot = null;
     this.watch = null;
@@ -361,27 +373,43 @@ export class RaceEngine {
     this.pickQuantity = qty;
   }
 
-  // User Requirement #4: Real-time 3-mode camera switch (mixed / third / first)
   public setViewMode(mode: CameraViewMode) {
     this.tv.viewMode = mode;
+    this.tv.orbitYaw = 0;
+    this.tv.orbitPitch = 0;
     this.tv.initial = false;
     this.tv.until = 0;
     this.showToast(
       mode === 'mixed'
         ? '🎥 1·3인칭 혼합 관람 (자동 중계)'
         : mode === 'third'
-          ? '🏎️ 3인칭 관람 모드'
+          ? `🏎️ 3인칭 관람 (${this.tv.thirdSubAngle === 'front' ? '정면 중계' : this.tv.thirdSubAngle === 'drone' ? '항공 시점' : '후방 추적'})`
           : '👁️ 1인칭 운전석 콕핏 모드',
     );
     this.pushHud(true);
   }
 
   public cycleThirdSubAngle() {
-    const seq: ThirdSubAngle[] = ['chase', 'front', 'drone'];
+    const seq: ThirdSubAngle[] = ['front', 'chase', 'drone'];
     const next = seq[(seq.indexOf(this.tv.thirdSubAngle) + 1) % seq.length];
     this.tv.thirdSubAngle = next;
+    this.tv.orbitYaw = 0;
+    this.tv.orbitPitch = 0;
     if (this.tv.viewMode !== 'third') this.tv.viewMode = 'third';
     this.tv.initial = false;
+    this.pushHud(true);
+  }
+
+  // Left-click drag free 360° camera rotation (works in ready, racing, paused & 1st-person look!)
+  public rotateCameraView(dx: number, dy: number) {
+    this.tv.orbitYaw -= dx * 0.0075;
+    this.tv.orbitPitch = clamp(this.tv.orbitPitch + dy * 0.0052, -0.28, 0.45);
+  }
+
+  public resetCameraOrbit() {
+    this.tv.orbitYaw = 0;
+    this.tv.orbitPitch = 0;
+    this.showToast('🎥 기본 시점 각도로 복원');
     this.pushHud(true);
   }
 
@@ -393,23 +421,40 @@ export class RaceEngine {
     this.pushHud(true);
   }
 
-  public jumpToStation(s: number) {
+  public focusPipRacer() {
+    if (!this.pipRacer) return;
+    this.watchRacer(this.pipRacer.i);
+  }
+
+  // REQUIREMENT #7: Click anywhere on minimap -> immediately show that exact curved track location!
+  public jumpToMinimapPoint(clickX: number, clickY: number) {
+    const course = COURSES[this.courseIndex];
+    const p = this.mapProjection;
+    const wx = p.ox + (clickX - p.padX) / Math.max(1e-5, p.scale);
+    const wz = p.oz + (clickY - p.padY) / Math.max(1e-5, p.scale);
+    const s = nearestStationToWorld(course, wx, wz);
     this.spot = clamp(s, 0, LENGTH);
     this.tv.focus = this.spot;
+    this.tv.initial = false;
     this.watch = null;
+    this.showToast(`📍 미니맵 구간 이동 (${Math.round((this.spot / LENGTH) * 100)}%)`);
     this.pushHud(true);
   }
 
   public resumeAutoFollow() {
     this.watch = null;
     this.spot = null;
+    this.tv.orbitYaw = 0;
+    this.tv.orbitPitch = 0;
     this.tv.initial = false;
+    this.showToast('🎥 1등 그룹 자동 중계 복귀');
     this.pushHud(true);
   }
 
   public startRace(labels?: string[]) {
     if (labels && labels.length) this.currentLabels = labels;
     if (!this.currentLabels.length) return;
+    this.audio.courseId = this.courseIndex;
     this.audio.unlock();
     this.audio.stopFinishClip();
     this.prepareRacers(this.currentLabels, true);
@@ -444,6 +489,9 @@ export class RaceEngine {
     this.audio.stopFinishClip();
     this.confettiPieces = [];
     this.cueText = '';
+    this.pipRacer = null;
+    this.pipUntil = 0;
+    this.decisiveApplausePlayed = false;
     this.prepareRacers(this.currentLabels, false);
     this.pushHud(true);
   }
@@ -489,6 +537,7 @@ export class RaceEngine {
   }
 
   public previewAudio() {
+    this.audio.courseId = this.courseIndex;
     this.audio.playPreview();
   }
 
@@ -506,7 +555,7 @@ export class RaceEngine {
 
   private showToast(msg: string) {
     this.toastText = msg;
-    this.toastUntil = performance.now() + 2100;
+    this.toastUntil = performance.now() + 2000;
   }
 
   // =========================================================================
@@ -534,13 +583,16 @@ export class RaceEngine {
     this.lastHighlight = -9;
     this.slowRate = 1;
     this.photoUntil = this.nextDuel = this.reportEnd = this.reportPriority = this.impactEnd = 0;
-    this.stormAt = 4.2 + Math.random() * 2.8;
+    this.stormAt = 4.6 + Math.random() * 2.8;
     this.stormCount = 0;
     this.stormWarned = false;
     this.watch = null;
     this.spot = null;
     this.reactTo = null;
     this.reactUntil = 0;
+    this.pipRacer = null;
+    this.pipUntil = 0;
+    this.decisiveApplausePlayed = false;
 
     const positions = Array.from(names.keys());
     if (randomSlots) shuffleArr(positions);
@@ -552,7 +604,6 @@ export class RaceEngine {
       const id = i % DRIVERS.length;
       const obj = buildTeslariderKart(id, this.actorsGroup);
 
-      // 80% scaled soft ground shadow
       const shadow = addMesh(this.actorsGroup, SHARED_GEO.plane, this.shadowMat, 0, 0, 0, 2.45 * 0.8, 1.56 * 0.8, 1);
       shadow.rotation.x = -PI / 2;
 
@@ -609,6 +660,8 @@ export class RaceEngine {
         miniBoost: 0,
         hit: 0,
         done: 0,
+        coastDecel: false,
+        pinballBounces: 0,
         seed: Math.random() * 7,
         shield: false,
         guard: 0,
@@ -627,7 +680,6 @@ export class RaceEngine {
         used: new Set(),
         cool: new Map(),
       };
-      // Position initially on start grid
       const size = bodySize(0, names.length);
       animateKart(racer, course, 0, 0, true, size, [], [], [], this.reduceMotion);
       trackPoint(course, x, 0, 0.04, shadow.position);
@@ -651,7 +703,7 @@ export class RaceEngine {
   }
 
   // =========================================================================
-  // MAIN FRAME LOOP
+  // MAIN FRAME LOOP (With Live Event PiP Scissor Viewport!)
   // =========================================================================
   private loop = (nowMs: number) => {
     if (this.disposed) return;
@@ -668,7 +720,6 @@ export class RaceEngine {
 
     const course = COURSES[this.courseIndex];
 
-    // Phase progression
     if (this.phase === 'count') {
       this.countdown -= rawDt;
       const secInt = Math.ceil(this.countdown);
@@ -703,14 +754,18 @@ export class RaceEngine {
       }
       this.particles.update(rawDt * this.slowRate);
 
-      // Update adaptive racing music tension!
+      // Update adaptive racing music tension (NEVER slows down during slow-mo!)
       const lead = this.order[Math.min(this.finishers.length, Math.max(0, this.order.length - 1))];
       const next = this.order[this.finishers.length + 1];
       const close = !!(lead && next && lead.s > 24 && lead.s - next.s < 2.2);
-      this.audio.updateTension(lead ? lead.s / LENGTH : 0, close, this.slowRate < 0.7);
+      this.audio.updateTension(lead ? lead.s / LENGTH : 0, close);
     } else if (this.phase === 'celebrating') {
       this.realTime += rawDt;
       this.celebrate -= rawDt;
+      // Keep running gentle coasting physics during celebration so last cars brake smoothly to a stop!
+      const physCtx = this.buildPhysicsCtx();
+      stepPhysics(physCtx, Math.min(rawDt, 1 / 60));
+      this.syncBackPhysicsCtx(physCtx);
       this.particles.update(rawDt);
       if (this.celebrate <= 0) {
         this.phase = 'result';
@@ -719,10 +774,12 @@ export class RaceEngine {
       }
     }
 
-    // Animate Track Obstacles & Pickups
+    // Animate Obstacles & Pickups (using local rotorBar & curved track positions!)
     for (const o of this.obstacles) {
       if (o.kind === 'R') {
-        o.obj.rotation.y = wheelAngle(o, this.raceTime);
+        const bar = o.obj.userData.rotorBar as THREE.Object3D | undefined;
+        if (bar) bar.rotation.y = wheelAngle(o, this.raceTime);
+        else o.obj.rotation.y = wheelAngle(o, this.raceTime);
       } else if (o.kind === 'G') {
         const gx = trapX(o, this.raceTime, course.id);
         trackPoint(course, gx, o.s, 0, o.obj.position);
@@ -736,18 +793,19 @@ export class RaceEngine {
       }
     }
 
-    // Animate 80%-Scaled Teslarider Karts & Drivers
+    // Animate Karts
     const ready = this.phase === 'ready' || this.phase === 'count';
     for (const a of this.racers) {
       const size = bodySize(a.s, this.racers.length);
       animateKart(a, course, tSec, this.raceTime, ready, size, this.finishers, this.prizeList, this.order, this.reduceMotion);
       trackPoint(course, a.x, a.s, 0.04, a.shadow.position);
-      a.shadow.rotation.set(-PI / 2, 0, Math.atan(trackBank(course, a.s)));
+      a.shadow.rotation.order = 'YXZ';
+      a.shadow.rotation.set(-PI / 2, trackYaw(course, a.s), Math.atan(trackBank(course, a.s)));
       const sFactor = clamp(1 - a.y * 0.16, 0.45, 1) * size * 1.1;
       a.shadow.scale.set(2.3 * sFactor, 1.48 * sFactor, 1);
     }
 
-    // Direct Camera (Mixed / 3rd / 1st Person Real-time!)
+    // Direct Main Broadcast Camera (Default: 3rd-Person Front Broadcast focusing on 1st-place group!)
     const camResult = directCameraFrame({
       tv: this.tv,
       camera: this.camera,
@@ -771,7 +829,33 @@ export class RaceEngine {
       reduceMotion: this.reduceMotion,
     });
 
+    // Render Main Viewport
+    this.renderer.setScissorTest(false);
+    this.renderer.setViewport(0, 0, this.widthPx, this.heightPx);
     this.renderer.render(this.scene, this.camera);
+
+    // REQUIREMENT #8: Render Live Event PiP Secondary Camera in Bottom-Right Scissor Viewport!
+    const pipActive = this.phase === 'running' && !!this.pipRacer && this.realTime < this.pipUntil && this.widthPx >= 820;
+    if (pipActive && this.pipRacer) {
+      const pipW = 264;
+      const pipH = 158;
+      const edge = Math.round(clamp(this.widthPx * 0.015, 12, 28));
+      const pipX = this.widthPx - pipW - edge;
+      const pipY = edge; // WebGL Y=0 is bottom!
+
+      aimPipCamera(this.pipCamera, course, this.pipRacer, tSec);
+      this.pipCamera.aspect = pipW / pipH;
+      this.pipCamera.updateProjectionMatrix();
+
+      this.renderer.setScissorTest(true);
+      this.renderer.setViewport(pipX, pipY, pipW, pipH);
+      this.renderer.setScissor(pipX, pipY, pipW, pipH);
+      this.renderer.clearDepth();
+      this.renderer.render(this.scene, this.pipCamera);
+      this.renderer.setScissorTest(false);
+      this.renderer.setViewport(0, 0, this.widthPx, this.heightPx);
+    }
+
     this.drawLabelsAndSpeedFx(camResult.hero, camResult.isFirstPerson, tSec);
     this.drawConfetti(rawDt);
     this.drawMinimap();
@@ -790,16 +874,18 @@ export class RaceEngine {
     this.labelsCtx.clearRect(0, 0, this.widthPx, this.heightPx);
     this.fxCtx.clearRect(0, 0, this.widthPx, this.heightPx);
     this.garageYaw += dt * 0.34;
-    const r = 5.45;
+    const r = 5.65;
     this.garageCamera.position.set(
       sin(this.garageYaw) * cos(this.garagePitch) * r,
       0.95 + sin(this.garagePitch) * r,
       cos(this.garageYaw) * cos(this.garagePitch) * r,
     );
-    this.garageCamera.lookAt(0, 0.92, 0);
+    this.garageCamera.lookAt(0, 0.96, 0);
     if (this.garageRoot.children[0]) {
       this.garageRoot.children[0].position.y = 0.03 * sin(t * 2.5);
     }
+    this.renderer.setScissorTest(false);
+    this.renderer.setViewport(0, 0, this.widthPx, this.heightPx);
     this.renderer.render(this.garageScene, this.garageCamera);
   }
 
@@ -820,7 +906,7 @@ export class RaceEngine {
       watch: this.watch,
       particles: this.particles,
       cb: {
-        onSfx: (kind, intensity) => this.audio.playSfx(kind, intensity),
+        onSfx: (kind, intensity, isHero) => this.audio.playSfx(kind, intensity, isHero),
         onReport: (text, mode, priority, sec = 1.18) => {
           if (this.realTime < this.reportEnd && priority < this.reportPriority) return;
           this.reportText = text;
@@ -828,11 +914,19 @@ export class RaceEngine {
           this.reportPriority = priority;
           this.reportEnd = this.realTime + sec;
         },
+        onPipEvent: (racer, label, tone) => {
+          // Show any dramatic event in the Live Event PiP screen without losing the 1st-place main camera!
+          if (this.phase !== 'running') return;
+          this.pipRacer = racer;
+          this.pipLabel = label;
+          this.pipTone = tone;
+          this.pipUntil = this.realTime + 2.6;
+        },
         onMoment: (reason) => {
-          if (!this.slowMoEnabled || this.realTime - this.lastHighlight < 4.2 || this.tv.focus > LENGTH - 22) return;
+          if (!this.slowMoEnabled || this.realTime - this.lastHighlight < 4.5 || this.tv.focus > LENGTH - 22) return;
           this.eventName = reason;
           this.lastHighlight = this.realTime;
-          this.highlight = 1.25;
+          this.highlight = 1.15;
         },
         onSideCut: (tag, a, b) => this.triggerSideCut(tag, a, b || null),
         onReact: (a, force = false) => {
@@ -847,30 +941,85 @@ export class RaceEngine {
         },
         onWatchBattles: (before, crossings) => this.watchBattles(before, crossings),
         onRaceCalls: (prevLeader, crossings) => {
-          if (crossings.length && this.finishers.length === crossings.length) {
-            this.audio.playSfx('pass', 1.0);
+          if (crossings.length) {
+            // Check exact decisive moment per PickMode to fire whistle + crowd applause!
+            const total = this.racers.length;
+            const q = clamp(this.pickQuantity, 1, Math.max(1, total));
+            const targetCount =
+              this.pickMode === 'first'
+                ? 1
+                : this.pickMode === 'top' || this.pickMode === 'rank'
+                  ? q
+                  : total; // 'last', 'one', 'lot' decide when the very last racer finishes!
+
+            if (!this.decisiveApplausePlayed && this.finishers.length >= targetCount) {
+              this.decisiveApplausePlayed = true;
+              const isAllDone = this.finishers.length >= total;
+              this.audio.playFinishCelebration(isAllDone);
+              this.spawnConfetti();
+              const decider =
+                this.pickMode === 'rank'
+                  ? this.finishers[q - 1]
+                  : this.pickMode === 'first'
+                    ? this.finishers[0]
+                    : crossings[crossings.length - 1];
+              const badge =
+                this.pickMode === 'first'
+                  ? `🏆 1위 확정! ${decider?.name || ''}`
+                  : this.pickMode === 'top'
+                    ? `🏆 상위 ${q}명 확정!`
+                    : this.pickMode === 'rank'
+                      ? `🏆 ${q}위 당첨 확정! ${decider?.name || ''}`
+                      : this.pickMode === 'last'
+                        ? `🏁 마지막 순번 확정! ${decider?.name || ''}`
+                        : '🏁 전원 완주 · 추첨 완료!';
+              this.reportText = badge;
+              this.reportMode = 'attack';
+              this.reportPriority = 4;
+              this.reportEnd = this.realTime + 2.2;
+            } else if (this.finishers.length === crossings.length) {
+              // Non-decisive 1st crossing (e.g., in 'last' / 'lot' mode): subtle pass cue only!
+              this.audio.playSfx('pass', 0.85, true);
+            }
           } else if (this.order[0] && this.order[0] !== prevLeader && this.order[0].s > 20) {
-            this.audio.playSfx('pass', 0.85);
+            this.audio.playSfx('pass', 0.75, true);
             this.reportText = `선두 교체! ${this.order[0].name}`;
             this.reportMode = 'attack';
             this.reportPriority = 3;
             this.reportEnd = this.realTime + 1.25;
             this.reactTo = this.order[0];
             this.reactUntil = this.raceTime + 1.25;
+            this.pipRacer = this.order[0];
+            this.pipLabel = '선두 역전 돌파!';
+            this.pipTone = 'attack';
+            this.pipUntil = this.realTime + 2.4;
           }
         },
         onShieldAwarded: () => {
           this.gateGroup.visible = false;
-          this.audio.playSfx('shield', 1.0);
+          this.audio.playSfx('shield', 0.85, true);
         },
         onAllFinished: () => {
+          // P0 FIX: Guard so onAllFinished fires strictly ONCE on running -> celebrating!
+          if (this.phase !== 'running') return;
           this.prizeList = this.selectPrizes();
           this.spot = null;
           this.watch = null;
+          this.pipRacer = null;
+          this.pipUntil = 0;
+          this.cueText = '';
+          this.cueNote = false;
+          this.slowRate = 1;
           this.phase = 'celebrating';
-          this.celebrate = 1.35;
-          this.spawnConfetti();
-          this.audio.playFinishCelebration();
+          this.celebrate = 1.85; // Smooth coasting stop showcase, then opens Results + auto-stops MP4!
+          if (!this.confettiPieces.length) this.spawnConfetti();
+          if (!this.decisiveApplausePlayed) {
+            this.decisiveApplausePlayed = true;
+            this.audio.playFinishCelebration(true);
+          } else {
+            // Applause already played at decisive moment (e.g. 1st / top N / rank K); cleanly stop BGM!
+            this.audio.stopRaceMusic();
+          }
           this.pushHud(true);
         },
       },
@@ -916,7 +1065,7 @@ export class RaceEngine {
       const b = before[j];
       if (a !== b && b && !b.done && a.s > b.s && a.s - b.s < 1.2 && Math.abs(a.x - b.x) < 5.9 && a.v > 3) {
         this.triggerSideCut('pass', a, b);
-        this.audio.playSfx('pass', 0.7);
+        this.audio.playSfx('pass', 0.6, true);
         break;
       }
     }
@@ -940,24 +1089,24 @@ export class RaceEngine {
 
     if (clash && this.realTime >= this.nextDuel) {
       this.triggerSideCut('battle', lead, second);
-      this.photoUntil = this.realTime + 1.5;
-      this.nextDuel = this.realTime + 5.6;
+      this.photoUntil = this.realTime + 1.45;
+      this.nextDuel = this.realTime + 5.8;
       this.lastHighlight = this.realTime;
       this.highlight = 0;
-      this.audio.playSfx('duel', 0.8);
+      this.audio.playSfx('duel', 0.72, true);
     }
 
     const duelLeft = this.photoUntil - this.realTime;
-    const nearGoal = finishRem < 9.5;
+    const nearGoal = finishRem < 9.5 && finishRem > 0;
     const rate =
       duelLeft > 0
-        ? 0.16 + 0.22 * (1 - Math.min(1, duelLeft * 2.8, (1.5 - duelLeft) * 4))
+        ? 0.18 + 0.22 * (1 - Math.min(1, duelLeft * 2.8, (1.45 - duelLeft) * 4))
         : this.highlight > 0
           ? close
-            ? 0.22
-            : 0.34
+            ? 0.24
+            : 0.36
           : 1;
-    const lineRate = nearGoal ? clamp(0.15 + finishRem * 0.039, 0.15, 0.52) : 1;
+    const lineRate = nearGoal ? clamp(0.18 + finishRem * 0.039, 0.18, 0.55) : 1;
     this.slowRate = Math.min(rate, lineRate);
 
     const reason = nearGoal
@@ -974,7 +1123,7 @@ export class RaceEngine {
   }
 
   // =========================================================================
-  // 2D OVERLAYS: Name Tags, KartRider Speed Lines, 1st-Person Cockpit Visor, Minimap
+  // 2D OVERLAYS: Name Tags, Speed Lines, 1st-Person Visor, TRUE 2D CURVED MINIMAP
   // =========================================================================
   private drawLabelsAndSpeedFx(hero: RacerState | null, isFirstPerson: boolean, tSec: number) {
     const ctx = this.labelsCtx;
@@ -982,7 +1131,6 @@ export class RaceEngine {
     const H = this.heightPx;
     ctx.clearRect(0, 0, W, H);
 
-    // 1) KartRider Adrenaline Radial Speed Lines when Boosting or High-Speed!
     if (this.phase === 'running' && hero && !this.reduceMotion) {
       const intensity = hero.boost > 0 ? 1 : hero.miniBoost > 0 ? 0.65 : hero.v > 14 ? (hero.v - 14) / 8 : 0;
       if (intensity > 0.08) {
@@ -1008,7 +1156,6 @@ export class RaceEngine {
       }
     }
 
-    // 2) Subtle Sleek 1st-Person Helmet Visor Frame in Cockpit Mode!
     if (isFirstPerson && hero && this.phase === 'running') {
       ctx.save();
       const grad = ctx.createRadialGradient(W / 2, H / 2, Math.min(W, H) * 0.36, W / 2, H / 2, Math.max(W, H) * 0.65);
@@ -1016,7 +1163,6 @@ export class RaceEngine {
       grad.addColorStop(1, 'rgba(4,12,24,0.46)');
       ctx.fillStyle = grad;
       ctx.fillRect(0, 0, W, H);
-      // Corner visor brackets
       ctx.strokeStyle = hero.boost > 0 ? 'rgba(92,248,255,0.6)' : 'rgba(255,255,255,0.22)';
       ctx.lineWidth = 2;
       const m = 28;
@@ -1030,7 +1176,6 @@ export class RaceEngine {
       ctx.restore();
     }
 
-    // 3) Projected Floating Racer Nameplates (avoiding overlap & hiding self in 1st person)
     const placed: [number, number, number, number][] = [];
     const proj = new THREE.Vector3();
     const course = COURSES[this.courseIndex];
@@ -1067,7 +1212,6 @@ export class RaceEngine {
       ctx.fillStyle = idx === 0 ? '#ffeb70' : '#f4f8ff';
       ctx.fillText(label, sx, sy + 0.5);
 
-      // Show live status badge above nameplate (e.g., 부스터, 펑크, 후진, 칸막이 마찰!)
       if (a.status && this.raceTime < a.statusUntil) {
         ctx.font = '800 10px "Pretendard", sans-serif';
         const stw = ctx.measureText(a.status).width + 12;
@@ -1117,6 +1261,7 @@ export class RaceEngine {
     }
   }
 
+  // REQUIREMENT #4 & #7: True 2D Curved KartRider Minimap Silhouette with Exact Click Mapping!
   public drawMinimap() {
     const canvas = this.mapCanvas;
     if (!canvas) return;
@@ -1136,72 +1281,106 @@ export class RaceEngine {
     ctx.clearRect(0, 0, W, H);
 
     const course = COURSES[this.courseIndex];
-    const padX = 18;
-    const padY = 14;
-    const mapX = (worldX: number) => W / 2 + (worldX / 24) * ((W - padX * 2) * 0.5);
-    const mapY = (s: number) => padY + (clamp(s, 0, LENGTH) / LENGTH) * (H - padY * 2);
+    const b = getTrackBounds(course);
+    const spanX = Math.max(10, b.maxX - b.minX);
+    const spanZ = Math.max(10, b.maxZ - b.minZ);
+    const margin = 14;
+    const scale = Math.min((W - margin * 2) / spanX, (H - margin * 2) / spanZ);
+    const padX = (W - spanX * scale) * 0.5;
+    const padY = (H - spanZ * scale) * 0.5;
 
-    // Track ribbon silhouette
-    ctx.fillStyle = 'rgba(130, 175, 210, 0.24)';
-    ctx.strokeStyle = course.railColor + 'aa';
-    ctx.lineWidth = 1.5;
+    this.mapProjection = { ox: b.minX, oz: b.minZ, scale, padX, padY, drawW: W, drawH: H };
+
+    const toMap = (wx: number, wz: number): [number, number] => [
+      padX + (wx - b.minX) * scale,
+      padY + (wz - b.minZ) * scale,
+    ];
+
+    const pt = new THREE.Vector3();
+
+    // Draw true 2D curved track ribbon silhouette (KartRider style!)
+    ctx.fillStyle = 'rgba(130, 175, 215, 0.28)';
+    ctx.strokeStyle = course.railColor + 'cc';
+    ctx.lineWidth = 1.6;
     ctx.beginPath();
-    for (let i = 0; i <= 80; i++) {
-      const s = (i / 80) * LENGTH;
-      const px = mapX(trackCx(course, s) - trackWidth(course, s));
-      const py = mapY(s);
-      if (i === 0) ctx.moveTo(px, py);
-      else ctx.lineTo(px, py);
+    const steps = 110;
+    for (let i = 0; i <= steps; i++) {
+      const s = (i / steps) * LENGTH;
+      trackPoint(course, -trackWidth(course, s), s, 0, pt);
+      const [mx, my] = toMap(pt.x, pt.z);
+      if (i === 0) ctx.moveTo(mx, my);
+      else ctx.lineTo(mx, my);
     }
-    for (let i = 80; i >= 0; i--) {
-      const s = (i / 80) * LENGTH;
-      ctx.lineTo(mapX(trackCx(course, s) + trackWidth(course, s)), mapY(s));
+    for (let i = steps; i >= 0; i--) {
+      const s = (i / steps) * LENGTH;
+      trackPoint(course, trackWidth(course, s), s, 0, pt);
+      const [mx, my] = toMap(pt.x, pt.z);
+      ctx.lineTo(mx, my);
     }
     ctx.closePath();
     ctx.fill();
     ctx.stroke();
 
-    // Dividers on minimap
+    // Dividers on curved minimap
     ctx.strokeStyle = '#ffbe3d';
-    ctx.lineWidth = 1.4;
+    ctx.lineWidth = 1.3;
     for (const d of course.dividers) {
       for (let j = 1; j < d.lanes; j++) {
         ctx.beginPath();
         for (let k = 0; k <= 8; k++) {
           const s = d.start + ((d.end - d.start) * k) / 8;
-          const px = mapX(trackCx(course, s) + dividerX(course, d, s, j));
-          const py = mapY(s);
-          if (k === 0) ctx.moveTo(px, py);
-          else ctx.lineTo(px, py);
+          trackPoint(course, dividerX(course, d, s, j), s, 0, pt);
+          const [mx, my] = toMap(pt.x, pt.z);
+          if (k === 0) ctx.moveTo(mx, my);
+          else ctx.lineTo(mx, my);
         }
         ctx.stroke();
       }
     }
 
-    // Finish line marker
-    ctx.strokeStyle = '#ffdf46';
-    ctx.lineWidth = 2.5;
+    // Start & Finish Line markers
+    trackPoint(course, -trackWidth(course, 0), 0, 0, pt);
+    const [sx0, sy0] = toMap(pt.x, pt.z);
+    trackPoint(course, trackWidth(course, 0), 0, 0, pt);
+    const [sx1, sy1] = toMap(pt.x, pt.z);
+    ctx.strokeStyle = '#4cf5ff';
+    ctx.lineWidth = 2.4;
     ctx.beginPath();
-    ctx.moveTo(mapX(trackCx(course, LENGTH) - 3.5), mapY(LENGTH));
-    ctx.lineTo(mapX(trackCx(course, LENGTH) + 3.5), mapY(LENGTH));
+    ctx.moveTo(sx0, sy0);
+    ctx.lineTo(sx1, sy1);
     ctx.stroke();
 
-    // Camera viewport band
-    const camY = mapY(this.tv.focus);
-    ctx.fillStyle = 'rgba(92, 248, 255, 0.16)';
-    ctx.fillRect(4, camY - 9, W - 8, 18);
+    trackPoint(course, -trackWidth(course, LENGTH - 1), LENGTH, 0, pt);
+    const [fx0, fy0] = toMap(pt.x, pt.z);
+    trackPoint(course, trackWidth(course, LENGTH - 1), LENGTH, 0, pt);
+    const [fx1, fy1] = toMap(pt.x, pt.z);
+    ctx.strokeStyle = '#ffdf46';
+    ctx.lineWidth = 3.2;
+    ctx.beginPath();
+    ctx.moveTo(fx0, fy0);
+    ctx.lineTo(fx1, fy1);
+    ctx.stroke();
 
-    // Racers dots
+    // Camera Focus Ring on curved minimap!
+    trackPoint(course, 0, clamp(this.tv.focus, 0, LENGTH), 0, pt);
+    const [camX, camY] = toMap(pt.x, pt.z);
+    ctx.beginPath();
+    ctx.arc(camX, camY, 8.5, 0, PI * 2);
+    ctx.strokeStyle = this.spot !== null ? '#ffdb4d' : 'rgba(92, 248, 255, 0.78)';
+    ctx.lineWidth = 2;
+    ctx.stroke();
+
+    // Racer Dots
     for (let idx = this.order.length - 1; idx >= 0; idx--) {
       const a = this.order[idx];
-      const rx = mapX(trackCx(course, a.s) + a.x);
-      const ry = mapY(a.s);
+      trackPoint(course, a.x, clamp(a.s, 0, LENGTH), 0, pt);
+      const [rx, ry] = toMap(pt.x, pt.z);
       ctx.beginPath();
-      ctx.arc(rx, ry, idx === 0 ? 5.2 : 3.8, 0, PI * 2);
+      ctx.arc(rx, ry, idx === 0 ? 5.0 : 3.6, 0, PI * 2);
       ctx.fillStyle = a.color;
       ctx.fill();
       ctx.strokeStyle = idx === 0 ? '#ffdf46' : '#08121f';
-      ctx.lineWidth = idx === 0 ? 2 : 1.2;
+      ctx.lineWidth = idx === 0 ? 2 : 1.1;
       ctx.stroke();
     }
   }
@@ -1246,11 +1425,9 @@ export class RaceEngine {
       boostActive: a.boost > 0 || a.miniBoost > 0,
     }));
 
-    // Reaction card (Nano Banana 3 Portrait + Live Mood!)
     const reactCar = this.phase === 'running' && this.raceTime < this.reactUntil ? this.reactTo : this.phase === 'running' ? watched : null;
     const reactMood = reactCar ? moodOf(reactCar, this.finishers, this.prizeList, this.order, this.raceTime, false) : 'calm';
 
-    // Split bar
     const gapVal = lead && second ? Math.max(0, lead.s - second.s) : 0;
     const leftDist = lead ? Math.max(0, LENGTH - lead.s) : LENGTH;
     const tight = !!second && !!lead && lead.s > 30 && gapVal < 2.4;
@@ -1272,7 +1449,7 @@ export class RaceEngine {
                     ? '초접전 배틀!'
                     : lead.boost > 0
                       ? '니트로 부스터 질주!'
-                      : '선두 추적 중';
+                      : '1등 그룹 중계 중';
 
     const splitMode: 'normal' | 'attack' | 'alarm' | 'electric' =
       this.stormWarned && this.raceTime < this.stormAt
@@ -1295,6 +1472,7 @@ export class RaceEngine {
     };
 
     const impactLeft = Math.max(0, this.impactEnd - this.realTime);
+    const pipVisible = this.phase === 'running' && !!this.pipRacer && this.realTime < this.pipUntil && this.widthPx >= 820;
 
     this.onHudUpdate({
       phase: this.phase,
@@ -1310,6 +1488,7 @@ export class RaceEngine {
       activeCameraLabel: getActiveCameraLabel(this.tv),
       watchingName: this.watch ? this.watch.name : null,
       hasSpot: this.spot !== null,
+      hasCustomOrbit: Math.abs(this.tv.orbitYaw) > 0.02 || Math.abs(this.tv.orbitPitch) > 0.02,
       cueText: this.cueText,
       cueNote: this.cueNote,
       toastText: performance.now() < this.toastUntil ? this.toastText : '',
@@ -1336,6 +1515,12 @@ export class RaceEngine {
         duo: second ? `${lead.name} vs ${second.name}` : lead?.name || '',
         gap: second ? `격차 ${gapVal.toFixed(1)}m` : '단독 주행',
         progress: clamp((lead?.s || 0) / LENGTH, 0, 1),
+      },
+      pipEvent: {
+        visible: pipVisible,
+        label: this.pipLabel,
+        racerName: this.pipRacer?.name || '',
+        tone: this.pipTone,
       },
       result: {
         open: this.phase === 'result',

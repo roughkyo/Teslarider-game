@@ -128,6 +128,65 @@ export class ParticleSystem {
     }
   }
 
+  // SpaceX Cold-Gas Ground Plume: soft translucent white/ice-cyan vapor cloud (never opaque clutter!)
+  public emitThrusterCloud(groundPos: THREE.Vector3, count = 7, spread = 4.0) {
+    if (this.pool.length > 260) return;
+    for (let i = 0; i < count; i++) {
+      const col = i % 3 === 0 ? '#a8e6ff' : '#e6f6ff';
+      const mat = this.getMat(col, true).clone();
+      mat.opacity = 0.32;
+      const mesh = new THREE.Mesh(this.smokeGeo, mat);
+      const ang = Math.random() * Math.PI * 2;
+      const r0 = Math.random() * 0.65;
+      mesh.position.set(
+        groundPos.x + Math.cos(ang) * r0,
+        groundPos.y + 0.12 + Math.random() * 0.25,
+        groundPos.z + Math.sin(ang) * r0,
+      );
+      const outSpd = (0.45 + Math.random() * 0.85) * spread;
+      const maxLife = 0.42 + Math.random() * 0.32;
+      this.group.add(mesh);
+      this.pool.push({
+        mesh,
+        vx: Math.cos(ang) * outSpd,
+        vy: 0.4 + Math.random() * 1.15,
+        vz: Math.sin(ang) * outSpd,
+        life: maxLife,
+        maxLife,
+        gravity: -0.6,
+        spin: (Math.random() - 0.5) * 4,
+        baseScale: 0.78 + Math.random() * 0.9,
+        kind: 'smoke',
+      });
+    }
+  }
+
+  // SpaceX Side Attitude-Control Cold-Gas Vapor Trail in mid-air!
+  public emitSideGasJet(pos: THREE.Vector3, dirX: number, dirZ: number, count = 2) {
+    if (this.pool.length > 260) return;
+    for (let i = 0; i < count; i++) {
+      const mat = this.getMat('#c4eeff', true).clone();
+      mat.opacity = 0.28;
+      const mesh = new THREE.Mesh(this.smokeGeo, mat);
+      mesh.position.copy(pos);
+      const spd = 4.5 + Math.random() * 3.5;
+      const maxLife = 0.24 + Math.random() * 0.18;
+      this.group.add(mesh);
+      this.pool.push({
+        mesh,
+        vx: dirX * spd + (Math.random() - 0.5) * 0.8,
+        vy: (Math.random() - 0.5) * 0.6,
+        vz: dirZ * spd + (Math.random() - 0.5) * 0.8,
+        life: maxLife,
+        maxLife,
+        gravity: -0.3,
+        spin: (Math.random() - 0.5) * 5,
+        baseScale: 0.5 + Math.random() * 0.55,
+        kind: 'smoke',
+      });
+    }
+  }
+
   public update(dt: number) {
     for (let i = this.pool.length - 1; i >= 0; i--) {
       const p = this.pool[i];
@@ -149,9 +208,9 @@ export class ParticleSystem {
         p.mesh.scale.set(s, s, 1);
         mat.opacity = (1 - u) * 0.85;
       } else if (p.kind === 'smoke') {
-        const s = p.baseScale * (0.6 + u * 1.9);
+        const s = p.baseScale * (0.65 + u * 1.65);
         p.mesh.scale.setScalar(s);
-        mat.opacity = (1 - u) * 0.55;
+        mat.opacity = (1 - u) * 0.32;
       } else {
         p.mesh.rotation.x += p.spin * dt;
         p.mesh.rotation.y += p.spin * dt;

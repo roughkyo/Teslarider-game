@@ -36,8 +36,8 @@ export default function SoundMixerModal(props: SoundMixerModalProps) {
           value={props.musicStyle}
           onChange={(e) => props.onChangeConfig({ musicStyle: e.target.value as MusicStyle })}
         >
-          <option value="trailer">하이텐션 액션 레이싱 · Pixabay (신규)</option>
-          <option value="beat">아케이드 터보 신스 비트 (147 BPM)</option>
+          <option value="trailer">스튜디오 비트 레이싱 BGM · 맵별 6장르 (Pixabay)</option>
+          <option value="beat">아케이드 레트로 신스 비트</option>
         </select>
       </div>
 
@@ -91,11 +91,13 @@ export default function SoundMixerModal(props: SoundMixerModalProps) {
       <details style={{ marginTop: 12, fontSize: 11.5, color: '#b8c9dc', lineHeight: 1.55 }}>
         <summary style={{ cursor: 'pointer', fontWeight: 700 }}>Pixabay 음원 출처 및 라이선스 안내</summary>
         <p style={{ margin: '6px 0' }}>
-          BGM: lNPLUSMUSIC (Andrii Poradovskyi) · Action Racing Speed Music (Content ID 등록곡)
+          BGM (Pixabay Content License): Pink_Sound (At full speed · Electro House), Rockot (Drive Breakbeat),
+          Kulakovka (Dark Synthwave), vaitsez (Aggressive Phonk Drift Beat), ViacheslavStarostin (Racing Speed Gaming
+          Music · DnB), lNPLUSMUSIC (Action Racing Speed Music).
         </p>
         <p style={{ margin: '4px 0' }}>
-          SFX: freesound_community (Boost, Light Metal Crash, ELECTRIC_ZAP_001), floraphonic (Rubber Tire Screech 7),
-          DRAGON-STUDIO (Simple Whoosh), SUBMORITY (BOOM Geomorphism) — Pixabay Content License.
+          SFX: freesound_community (Boost, ELECTRIC_ZAP_001), DRAGON-STUDIO (Simple Whoosh), SUBMORITY (BOOM
+          Geomorphism).
         </p>
       </details>
     </section>

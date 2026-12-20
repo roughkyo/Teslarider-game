@@ -16,6 +16,7 @@ interface SetupPanelProps {
   speedMul: number;
   skillLevel: SkillLevel;
   slowMo: boolean;
+  recordEnabled: boolean;
   onChangeCourse: (idx: number) => void;
   onChangeNameMode: (m: NameMode) => void;
   onChangeRosterText: (text: string) => void;
@@ -25,6 +26,7 @@ interface SetupPanelProps {
   onChangeSpeed: (v: number) => void;
   onChangeSkill: (lvl: SkillLevel) => void;
   onChangeSlowMo: (on: boolean) => void;
+  onChangeRecordEnabled: (on: boolean) => void;
   onReset: () => void;
   onStart: () => void;
 }
@@ -229,10 +231,22 @@ export default function SetupPanel(props: SetupPanelProps) {
         </p>
       </div>
 
-      {/* Slow Motion Toggle */}
-      <label className="toggle-row">
+      {/* Slow Motion & Pre-Race Recording ON/OFF Toggles */}
+      <label className="toggle-row" style={{ marginTop: 9, marginBottom: 6 }}>
         <span>접전 · 하이라이트 · 결승 슬로모션</span>
         <input type="checkbox" checked={props.slowMo} onChange={(e) => props.onChangeSlowMo(e.target.checked)} />
+      </label>
+
+      <label className="toggle-row" style={{ marginTop: 0, marginBottom: 11 }}>
+        <span className="cluster" style={{ gap: 6 }}>
+          <span style={{ color: props.recordEnabled ? '#ff5c7c' : '#7b91a8' }}>●</span>
+          <span>화면 녹화 (완주 시 MP4 저장)</span>
+        </span>
+        <input
+          type="checkbox"
+          checked={props.recordEnabled}
+          onChange={(e) => props.onChangeRecordEnabled(e.target.checked)}
+        />
       </label>
 
       {props.errorText && (

@@ -26,7 +26,7 @@ export default function GarageModal({ open, driverIndex, onClose, onStep, onDrag
             TESLARIDER <span style={{ color: '#ffdb4d' }}>GT</span>
           </strong>
           <div style={{ color: '#53f6e2', fontSize: 13, fontWeight: 800, marginTop: 4 }}>
-            80% 컴팩트 에어로 섀시 · 나노바나나3 커스텀 리버리 · {driver.finishName}
+            테슬라 사이버 에어로 섀시 · 8종 개별 3D 드라이버 · {driver.finishName}
           </div>
         </div>
         <button className="ghost" style={{ pointerEvents: 'auto' }} onClick={onClose}>

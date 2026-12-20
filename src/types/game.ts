@@ -58,7 +58,9 @@ export interface CourseConfig {
   trimColor: string;
   grip: number; // 1.0 = normal, 0.42 = ice drift, 1.12 = high grip GP
   driftBonus: number; // KartRider corner drift boost multiplier
-  x: number[];
+  pinballFinish?: boolean; // Narrow funnel finish with pinball bounce bumpers!
+  finishHalf?: number;
+  waypoints: [number, number][]; // True 2D curved KartRider path (X, Z) with 90° bends, U-turns, loops!
   h: number[];
   width: [number, number][];
   forks: [number, number, number][];
@@ -141,6 +143,8 @@ export interface RacerState {
   miniBoost: number;
   hit: number;
   done: number;
+  coastDecel: boolean; // Post-finish smooth braking & stop
+  pinballBounces: number;
   seed: number;
   shield: boolean;
   guard: number;
@@ -215,6 +219,13 @@ export interface RecordingSnapshot {
   showPanel: boolean;
 }
 
+export interface PipEventSnapshot {
+  visible: boolean;
+  label: string;
+  racerName: string;
+  tone: 'attack' | 'alarm' | 'electric';
+}
+
 export interface HudSnapshot {
   phase: RacePhase;
   stateLabel: string;
@@ -229,6 +240,7 @@ export interface HudSnapshot {
   activeCameraLabel: string;
   watchingName: string | null;
   hasSpot: boolean;
+  hasCustomOrbit: boolean;
   cueText: string;
   cueNote: boolean;
   toastText: string;
@@ -240,6 +252,7 @@ export interface HudSnapshot {
   ranks: RankRowSnapshot[];
   reaction: ReactionSnapshot;
   split: SplitSnapshot;
+  pipEvent: PipEventSnapshot;
   result: ResultSnapshot;
   recording: RecordingSnapshot;
   soundEnabled: boolean;

@@ -8,24 +8,153 @@ export interface AudioConfig {
   recordSound: boolean;
 }
 
-export interface AudioCredit {
-  title: string;
-  url: string;
-}
-
-const CLIP_FILES: Record<string, string> = {
+// Lightweight SFX preloaded immediately
+const SFX_CLIP_FILES: Record<string, string> = {
   finish: '/audio/sfx-finish.mp3',
-  score: '/audio/px-score.mp3',
-  finale: '/audio/px-finale.mp3',
   pass: '/audio/px-pass.mp3',
   boom: '/audio/px-boom.mp3',
-  // Optional extra Pixabay high-tension clips (loaded seamlessly if present!)
-  bgmAction: '/audio/px-bgm-action.mp3',
   sfxTurbo: '/audio/px-sfx-turbo.mp3',
-  sfxDrift: '/audio/px-sfx-drift.mp3',
-  sfxCrash: '/audio/px-sfx-crash.mp3',
   sfxZap: '/audio/px-sfx-zap.mp3',
 };
+
+// 6 Studio-Grade Beat-Driven Pixabay Racing BGM Tracks (lazy-loaded & cached per map!)
+const BGM_CLIP_FILES: Record<string, string> = {
+  electro: '/audio/px-bgm-electro.mp3', // Pink_Sound · At full speed (Electro House)
+  breakbeat: '/audio/px-bgm-breakbeat.mp3', // Rockot · Drive Breakbeat
+  synthwave: '/audio/px-bgm-synthwave.mp3', // Kulakovka · Dark Synthwave
+  phonk: '/audio/px-bgm-phonk.mp3', // vaitsez · Aggressive Phonk Drift Beat
+  dnb: '/audio/px-bgm-dnb.mp3', // ViacheslavStarostin · Racing Speed Gaming Music (DnB)
+  action: '/audio/px-bgm-action.mp3', // lNPLUSMUSIC · Action Racing Speed Music
+};
+
+interface MapSoundtrack {
+  bgmKey: keyof typeof BGM_CLIP_FILES;
+  label: string;
+  startOffsetSec: number; // Skip quiet intros so beat hits IMMEDIATELY on GO!
+  stepMs: number;
+  rootMidi: number;
+  scale: number[];
+  bass: number[];
+  lead: number[];
+  leadWave: OscillatorType;
+  bassWave: OscillatorType;
+  filterHz: number;
+}
+
+export const MAP_SOUNDTRACKS: MapSoundtrack[] = [
+  // 0: 우리모둠 영광의 레이서 (Village) -> Upbeat Electro House!
+  {
+    bgmKey: 'electro',
+    label: 'Electro House · At Full Speed',
+    startOffsetSec: 7.5,
+    stepMs: 108,
+    rootMidi: 48,
+    scale: [0, 2, 4, 7, 9, 12, 14, 16],
+    bass: [0, 0, 7, 0, 5, 5, 7, 9, 0, 0, 4, 7, 9, 7, 5, 4],
+    lead: [0, 2, 4, 5, 4, 2, 3, 5, 6, 5, 4, 2, 4, 3, 2, 0],
+    leadWave: 'triangle',
+    bassWave: 'sawtooth',
+    filterHz: 2600,
+  },
+  // 1: 양파고의 어리둥절저리둥절 (Jungle Pinball) -> Energetic Drive Breakbeat!
+  {
+    bgmKey: 'breakbeat',
+    label: 'Drive Breakbeat · Funky Groove',
+    startOffsetSec: 4.0,
+    stepMs: 104,
+    rootMidi: 45,
+    scale: [0, 2, 3, 5, 7, 9, 10, 12],
+    bass: [0, 3, 0, 7, 5, 5, 3, 2, 0, 3, 7, 5, 10, 7, 5, 3],
+    lead: [0, 4, 2, 5, 4, 7, 5, 3, 2, 4, 6, 4, 5, 2, 3, 1],
+    leadWave: 'square',
+    bassWave: 'triangle',
+    filterHz: 2100,
+  },
+  // 2: 혼돈의 카오스! (Neon Cyber) -> Cyberpunk Dark Synthwave!
+  {
+    bgmKey: 'synthwave',
+    label: 'Cyberpunk · Dark Synthwave',
+    startOffsetSec: 6.0,
+    stepMs: 98,
+    rootMidi: 40,
+    scale: [0, 3, 5, 7, 10, 12, 15, 17],
+    bass: [0, 0, 12, 0, 3, 3, 7, 5, 0, 0, 10, 7, 5, 3, 7, 10],
+    lead: [7, 5, 4, 2, 4, 5, 7, 6, 4, 2, 0, 2, 4, 5, 4, 2],
+    leadWave: 'sawtooth',
+    bassWave: 'sawtooth',
+    filterHz: 2900,
+  },
+  // 3: 갈림길 눈치게임 대작전! (Desert) -> Action Racing Speed!
+  {
+    bgmKey: 'action',
+    label: 'Action Racing Speed',
+    startOffsetSec: 5.0,
+    stepMs: 104,
+    rootMidi: 43,
+    scale: [0, 1, 4, 5, 7, 8, 10, 12],
+    bass: [0, 0, 1, 0, 7, 5, 4, 1, 0, 1, 4, 7, 8, 7, 5, 1],
+    lead: [0, 1, 2, 4, 5, 4, 2, 1, 2, 4, 6, 5, 4, 2, 1, 0],
+    leadWave: 'sawtooth',
+    bassWave: 'sawtooth',
+    filterHz: 2300,
+  },
+  // 4: 1등만 아니면 되! (Ice Drift) -> Aggressive Phonk Drift Beat!
+  {
+    bgmKey: 'phonk',
+    label: 'Aggressive Phonk · Drift Beat',
+    startOffsetSec: 4.5,
+    stepMs: 102,
+    rootMidi: 50,
+    scale: [0, 2, 4, 6, 7, 9, 11, 12],
+    bass: [0, 0, 7, 7, 4, 4, 9, 7, 0, 0, 6, 7, 9, 7, 4, 2],
+    lead: [0, 2, 4, 7, 6, 4, 2, 4, 0, 3, 5, 7, 6, 5, 3, 2],
+    leadWave: 'sine',
+    bassWave: 'triangle',
+    filterHz: 3200,
+  },
+  // 5: 발바닥 불났다, 튀어! (Volcano) -> High-Speed Drum & Bass!
+  {
+    bgmKey: 'dnb',
+    label: 'Drum & Bass · Racing Speed',
+    startOffsetSec: 4.0,
+    stepMs: 96,
+    rootMidi: 38,
+    scale: [0, 3, 5, 6, 7, 10, 12, 15],
+    bass: [0, 0, 0, 3, 5, 0, 6, 5, 0, 0, 7, 6, 5, 3, 0, 10],
+    lead: [0, 3, 4, 3, 2, 1, 0, 4, 5, 4, 3, 2, 4, 2, 1, 0],
+    leadWave: 'sawtooth',
+    bassWave: 'square',
+    filterHz: 1950,
+  },
+  // 6: 우주 끝까지 폭주기관차! (Cosmic) -> High-Speed Electro House / Synthwave!
+  {
+    bgmKey: 'dnb',
+    label: 'Hyper DnB · Orbital Sprint',
+    startOffsetSec: 18.0,
+    stepMs: 94,
+    rootMidi: 46,
+    scale: [0, 2, 5, 7, 9, 12, 14, 17],
+    bass: [0, 12, 0, 7, 5, 12, 7, 9, 0, 12, 5, 7, 9, 7, 5, 2],
+    lead: [0, 3, 5, 7, 5, 3, 2, 4, 6, 7, 5, 4, 2, 3, 1, 0],
+    leadWave: 'square',
+    bassWave: 'sawtooth',
+    filterHz: 3000,
+  },
+  // 7: 꼴등의 탑 (Grand Prix Pinball) -> Aggressive Phonk Drift Finale!
+  {
+    bgmKey: 'phonk',
+    label: 'Phonk Drift · Grand Prix',
+    startOffsetSec: 16.0,
+    stepMs: 100,
+    rootMidi: 41,
+    scale: [0, 2, 3, 5, 7, 8, 11, 12],
+    bass: [0, 0, 7, 8, 5, 5, 3, 7, 0, 0, 8, 7, 5, 7, 11, 7],
+    lead: [0, 2, 4, 7, 6, 5, 4, 2, 3, 5, 7, 6, 5, 4, 2, 1],
+    leadWave: 'sawtooth',
+    bassWave: 'sawtooth',
+    filterHz: 2700,
+  },
+];
 
 export class AudioEngine {
   private ctx: AudioContext | null = null;
@@ -35,7 +164,8 @@ export class AudioEngine {
   private duckGain: GainNode | null = null;
   private recordDest: MediaStreamAudioDestinationNode | null = null;
   private buffers = new Map<string, AudioBuffer>();
-  private loadingPromise: Promise<void> | null = null;
+  private loadingClips = new Map<string, Promise<AudioBuffer | null>>();
+  private sfxLoaded = false;
 
   private activeMusicSrc: AudioBufferSourceNode | null = null;
   private activeMusicNode: GainNode | null = null;
@@ -43,20 +173,22 @@ export class AudioEngine {
   private beatTimer: number | null = null;
   private beatStep = 0;
   private beatRunning = false;
+  private musicPlayGen = 0;
   private lastSfxAt = new Map<string, number>();
+  private lastGlobalSfxMs = 0;
 
   public config: AudioConfig = {
     enabled: true,
     musicStyle: 'trailer',
-    musicVol: 68,
-    fxVol: 95,
+    musicVol: 72,
+    fxVol: 76,
     recordSound: true,
   };
 
+  public courseId = 0;
   public courseToneOffset = 0;
   public currentProgress = 0;
   public isCloseBattle = false;
-  public isSlowMo = false;
 
   public unlock(): AudioContext | null {
     if (typeof window === 'undefined') return null;
@@ -77,7 +209,7 @@ export class AudioEngine {
       this.recordDest = this.ctx.createMediaStreamDestination();
       this.masterGain.connect(this.recordDest);
       this.applyLevels();
-      void this.loadClips();
+      void this.preloadSfxAndCurrentBgm();
     }
     if (this.ctx.state === 'suspended') {
       void this.ctx.resume();
@@ -91,38 +223,58 @@ export class AudioEngine {
     return this.recordDest.stream;
   }
 
-  public async loadClips(): Promise<void> {
-    if (this.loadingPromise) return this.loadingPromise;
-    this.loadingPromise = (async () => {
+  private loadClip(key: string, url: string): Promise<AudioBuffer | null> {
+    if (this.buffers.has(key)) return Promise.resolve(this.buffers.get(key)!);
+    const pending = this.loadingClips.get(key);
+    if (pending) return pending;
+
+    const p = (async () => {
       const ctx = this.ctx;
-      if (!ctx) return;
-      await Promise.all(
-        Object.entries(CLIP_FILES).map(async ([key, url]) => {
-          try {
-            const res = await fetch(url);
-            if (!res.ok) return;
-            const ab = await res.arrayBuffer();
-            if (ab.byteLength < 100) return;
-            const decoded = await ctx.decodeAudioData(ab.slice(0));
-            this.buffers.set(key, decoded);
-          } catch {
-            // Optional external clip unavailable; fallback procedural synth handles it smoothly
-          }
-        }),
-      );
+      if (!ctx) return null;
+      try {
+        const res = await fetch(url);
+        if (!res.ok) return null;
+        const ab = await res.arrayBuffer();
+        if (ab.byteLength < 100) return null;
+        const decoded = await ctx.decodeAudioData(ab.slice(0));
+        this.buffers.set(key, decoded);
+        return decoded;
+      } catch {
+        return null;
+      } finally {
+        this.loadingClips.delete(key);
+      }
     })();
-    return this.loadingPromise;
+    this.loadingClips.set(key, p);
+    return p;
+  }
+
+  public async preloadSfxAndCurrentBgm(): Promise<void> {
+    if (!this.ctx) return;
+    if (!this.sfxLoaded) {
+      this.sfxLoaded = true;
+      await Promise.all(Object.entries(SFX_CLIP_FILES).map(([k, u]) => this.loadClip(k, u)));
+    }
+    const track = MAP_SOUNDTRACKS[this.courseId % MAP_SOUNDTRACKS.length];
+    void this.loadClip(`bgm_${track.bgmKey}`, BGM_CLIP_FILES[track.bgmKey]);
+  }
+
+  public preloadCourseBgm(courseIdx: number) {
+    this.courseId = courseIdx;
+    if (!this.ctx) return;
+    const track = MAP_SOUNDTRACKS[courseIdx % MAP_SOUNDTRACKS.length];
+    void this.loadClip(`bgm_${track.bgmKey}`, BGM_CLIP_FILES[track.bgmKey]);
   }
 
   public applyLevels() {
     if (!this.ctx || !this.masterGain || !this.musicGain || !this.fxGain) return;
     const now = this.ctx.currentTime;
     this.masterGain.gain.setTargetAtTime(this.config.enabled ? 1 : 0, now, 0.02);
-    this.musicGain.gain.setTargetAtTime((this.config.musicVol / 100) * 0.72, now, 0.03);
-    this.fxGain.gain.setTargetAtTime((this.config.fxVol / 100) * 0.95, now, 0.02);
+    this.musicGain.gain.setTargetAtTime((this.config.musicVol / 100) * 0.82, now, 0.03);
+    this.fxGain.gain.setTargetAtTime((this.config.fxVol / 100) * 0.76, now, 0.02);
   }
 
-  private duck(depth = 0.36, hold = 0.25) {
+  private duck(depth = 0.62, hold = 0.2) {
     if (!this.ctx || !this.duckGain) return;
     const t = this.ctx.currentTime;
     this.duckGain.gain.cancelScheduledValues(t);
@@ -136,42 +288,57 @@ export class AudioEngine {
     this.stopRaceMusic();
     this.stopFinishClip();
 
+    const gen = ++this.musicPlayGen;
+    const track = MAP_SOUNDTRACKS[this.courseId % MAP_SOUNDTRACKS.length];
+
     if (this.config.musicStyle === 'trailer') {
-      const buf = this.buffers.get('bgmAction') || this.buffers.get('score');
-      if (buf && this.musicGain) {
-        const src = ctx.createBufferSource();
-        const g = ctx.createGain();
+      // Pure studio-produced high-BPM Beat Racing MP3 (NO muddy chiptune synth overlaid!)
+      const bgmKey = `bgm_${track.bgmKey}`;
+      const startStudioBuffer = (buf: AudioBuffer) => {
+        if (gen !== this.musicPlayGen || !this.ctx || !this.musicGain) return;
+        const src = this.ctx.createBufferSource();
+        const g = this.ctx.createGain();
         src.buffer = buf;
         src.loop = true;
-        // High-tension playback rate subtly intensifies with race progress!
-        src.playbackRate.value = 1.04;
-        g.gain.setValueAtTime(0.01, ctx.currentTime);
-        g.gain.linearRampToValueAtTime(0.95, ctx.currentTime + 0.35);
+        // Steady 1.0x beat tempo — NEVER slows down during slow-mo!
+        src.playbackRate.value = 1.0;
+        const offset = track.startOffsetSec < buf.duration - 15 ? track.startOffsetSec : 0;
+        g.gain.setValueAtTime(0.01, this.ctx.currentTime);
+        g.gain.linearRampToValueAtTime(0.98, this.ctx.currentTime + 0.25);
         src.connect(g);
         g.connect(this.musicGain);
-        src.start();
+        src.start(0, offset);
         this.activeMusicSrc = src;
         this.activeMusicNode = g;
+      };
+
+      const cached = this.buffers.get(bgmKey);
+      if (cached) {
+        startStudioBuffer(cached);
+      } else {
+        void this.loadClip(bgmKey, BGM_CLIP_FILES[track.bgmKey]).then((buf) => {
+          if (buf) startStudioBuffer(buf);
+          else if (gen === this.musicPlayGen) this.startMapThemeBeat(track);
+        });
       }
-      // Layer driving KartRider tension pulse on top of trailer score!
-      this.startProceduralBeat(true);
     } else {
-      this.startProceduralBeat(false);
+      this.startMapThemeBeat(track);
     }
   }
 
-  public updateTension(progress: number, closeBattle: boolean, slowMo: boolean) {
+  // Music NEVER slows down during slow-motion!
+  public updateTension(progress: number, closeBattle: boolean) {
     this.currentProgress = progress;
     this.isCloseBattle = closeBattle;
-    this.isSlowMo = slowMo;
     if (this.activeMusicSrc && this.ctx) {
-      // Adrenaline tempo escalation in the final 30% of the race!
-      const targetRate = slowMo ? 0.96 : 1.03 + (progress > 0.65 ? (progress - 0.65) * 0.26 : 0) + (closeBattle ? 0.04 : 0);
-      this.activeMusicSrc.playbackRate.setTargetAtTime(targetRate, this.ctx.currentTime, 0.18);
+      // Subtle adrenaline push in final 25% — never < 1.0!
+      const targetRate = 1.0 + (progress > 0.75 ? (progress - 0.75) * 0.1 : 0);
+      this.activeMusicSrc.playbackRate.setTargetAtTime(targetRate, this.ctx.currentTime, 0.3);
     }
   }
 
   public stopRaceMusic() {
+    this.musicPlayGen++;
     this.beatRunning = false;
     if (this.beatTimer !== null) {
       window.clearInterval(this.beatTimer);
@@ -211,63 +378,40 @@ export class AudioEngine {
     }
     this.startRaceMusic();
     window.setTimeout(() => {
-      if (this.beatRunning && this.currentProgress === 0) {
+      if ((this.beatRunning || this.activeMusicSrc) && this.currentProgress === 0) {
         this.stopRaceMusic();
       }
-    }, 5500);
+    }, 6500);
   }
 
-  // High-tension 146 BPM KartRider Arcade Synthwave / Eurobeat Pulse!
-  private startProceduralBeat(subtleLayer: boolean) {
+  private startMapThemeBeat(track: MapSoundtrack) {
     if (!this.ctx || !this.musicGain) return;
     this.beatRunning = true;
     this.beatStep = 0;
-
-    const scale = [0, 3, 5, 7, 10, 12, 15, 17];
-    const bassLine = [0, 0, 7, 0, 5, 5, 3, 7, 0, 0, 10, 7, 5, 7, 3, 5];
-    const arpPattern = [0, 2, 4, 5, 4, 2, 3, 5, 0, 4, 6, 7, 5, 4, 2, 1];
 
     const tick = () => {
       if (!this.beatRunning || !this.ctx || !this.musicGain) return;
       const t = this.ctx.currentTime + 0.02;
       const step = this.beatStep++;
-      const gainMul = subtleLayer ? 0.34 : 0.88;
-      const tension = this.currentProgress > 0.65 || this.isCloseBattle ? 1.25 : 1.0;
+      const tension = this.currentProgress > 0.65 || this.isCloseBattle ? 1.15 : 1.0;
 
-      // Punchy 4-on-the-floor kick drum
       if (step % 4 === 0 || (tension > 1.1 && step % 8 === 6)) {
-        this.synthKick(t, 0.42 * gainMul * tension);
+        this.synthKick(t, 0.38 * tension);
       }
-      // Crisp hi-hat offbeat
       if (step % 2 === 1) {
-        this.synthNoise(t, 0.04, 0.14 * gainMul, 5800, 11000);
+        this.synthNoise(t, 0.038, 0.11, 5800, 11000, this.musicGain);
       }
-      // Driving snare/clap on 4 and 12
       if (step % 8 === 4) {
-        this.synthNoise(t, 0.11, 0.24 * gainMul, 1200, 4200);
+        this.synthNoise(t, 0.1, 0.2, 1200, 4200, this.musicGain);
       }
-      // Pumping racing sawtooth bassline
-      const rootMidi = 38 + this.courseToneOffset + bassLine[step % bassLine.length];
-      this.synthNote(this.musicGain, t, this.midiHz(rootMidi), 0.13, 0.22 * gainMul, 'sawtooth', this.midiHz(rootMidi), 780);
-
-      // High-adrenaline KartRider arcade lead arpeggio!
-      if (!subtleLayer || this.currentProgress > 0.45 || this.isCloseBattle) {
-        const arpMidi = 62 + this.courseToneOffset + scale[arpPattern[step % arpPattern.length]];
-        this.synthNote(
-          this.musicGain,
-          t,
-          this.midiHz(arpMidi),
-          0.11,
-          (subtleLayer ? 0.075 : 0.14) * tension,
-          'square',
-          this.midiHz(arpMidi),
-          2400,
-        );
-      }
+      const bassMidi = track.rootMidi + track.bass[step % track.bass.length];
+      this.synthNote(this.musicGain, t, this.midiHz(bassMidi), 0.13, 0.2, track.bassWave, this.midiHz(bassMidi), 760);
+      const leadMidi = track.rootMidi + 24 + track.scale[track.lead[step % track.lead.length] % track.scale.length];
+      this.synthNote(this.musicGain, t, this.midiHz(leadMidi), 0.12, 0.14 * tension, track.leadWave, this.midiHz(leadMidi), track.filterHz);
     };
 
     tick();
-    this.beatTimer = window.setInterval(tick, 102); // ~147 BPM 16th notes!
+    this.beatTimer = window.setInterval(tick, track.stepMs);
   }
 
   public playCountdown(n: number) {
@@ -275,147 +419,149 @@ export class AudioEngine {
     if (!ctx || !this.fxGain) return;
     const t = ctx.currentTime;
     if (n > 0) {
-      // Crisp KartRider 3-2-1 countdown beep + engine rev hum
-      this.synthNote(this.fxGain, t, 520, 0.14, 0.42, 'triangle', 510);
-      this.synthNote(this.fxGain, t, 140 + (4 - n) * 28, 0.18, 0.22, 'sawtooth', 190 + (4 - n) * 32, 650);
+      this.synthNote(this.fxGain, t, 520, 0.14, 0.34, 'triangle', 510);
+      this.synthNote(this.fxGain, t, 140 + (4 - n) * 28, 0.18, 0.18, 'sawtooth', 190 + (4 - n) * 32, 650);
     } else {
-      // GO!! Turbo launch horn + whoosh
-      this.synthNote(this.fxGain, t, 880, 0.34, 0.52, 'sawtooth', 940, 3600);
-      this.synthNote(this.fxGain, t, 1108, 0.34, 0.4, 'triangle', 1175);
-      this.playBuffer('sfxTurbo', 0.85, 1.05) || this.playBuffer('pass', 0.8, 1.15);
+      this.synthNote(this.fxGain, t, 880, 0.32, 0.42, 'sawtooth', 940, 3400);
+      this.synthNote(this.fxGain, t, 1108, 0.32, 0.32, 'triangle', 1175);
+      this.playBuffer('sfxTurbo', 0.68, 1.05) || this.playBuffer('pass', 0.65, 1.15);
     }
   }
 
-  public playSfx(kind: string, intensity = 1) {
+  public playSfx(kind: string, intensity = 1, isHero = false) {
     const ctx = this.unlock();
     if (!ctx || !this.fxGain || !this.config.enabled || this.config.fxVol <= 0) return;
 
     const nowMs = performance.now();
-    const minGap = kind === 'drift' || kind === 'wallScrape' ? 160 : 75;
+    if (!isHero && !['warning', 'duel', 'electric'].includes(kind)) {
+      if (Math.random() > 0.32) return;
+      intensity *= 0.62;
+    }
+
+    const isPriority = kind === 'duel' || kind === 'warning' || kind === 'electric' || kind === 'roster';
+    if (!isPriority && nowMs - this.lastGlobalSfxMs < 175) return;
+
+    const minGap =
+      kind === 'drift' || kind === 'wallScrape'
+        ? 440
+        : kind === 'pinBounce' || kind === 'bodyBump'
+          ? 340
+          : 230;
     if (nowMs - (this.lastSfxAt.get(kind) || 0) < minGap) return;
+
     this.lastSfxAt.set(kind, nowMs);
+    this.lastGlobalSfxMs = nowMs;
 
     const t = ctx.currentTime;
-    const vol = Math.min(1.2, Math.max(0.2, intensity));
+    const vol = Math.min(1.0, Math.max(0.18, intensity)) * 0.82;
 
     switch (kind) {
       case 'boost':
       case 'miniBoost': {
-        this.duck(0.55, 0.28);
-        if (!this.playBuffer('sfxTurbo', 0.78 * vol, kind === 'boost' ? 1.0 : 1.22)) {
-          this.playBuffer('pass', 0.72 * vol, kind === 'boost' ? 1.05 : 1.3);
+        this.duck(0.66, 0.22);
+        if (!this.playBuffer('sfxTurbo', 0.64 * vol, kind === 'boost' ? 1.0 : 1.22)) {
+          this.playBuffer('pass', 0.58 * vol, kind === 'boost' ? 1.05 : 1.3);
         }
-        // Iconic KartRider twin-jet turbine rising pitch + whoosh
-        this.synthNote(this.fxGain, t, 260, 0.38, 0.32 * vol, 'sawtooth', kind === 'boost' ? 980 : 720, 2800);
-        this.synthNote(this.fxGain, t + 0.04, 520, 0.28, 0.22 * vol, 'triangle', 1240);
-        this.synthNoise(t, 0.36, 0.26 * vol, 1400, 6200);
+        this.synthNote(this.fxGain, t, 260, 0.3, 0.2 * vol, 'sawtooth', kind === 'boost' ? 900 : 660, 2300);
         break;
       }
       case 'drift': {
-        if (!this.playBuffer('sfxDrift', 0.36 * vol, 1.08 + Math.random() * 0.14)) {
-          this.synthNoise(t, 0.14, 0.14 * vol, 2600, 4800);
-          this.synthNote(this.fxGain, t, 1420 + Math.random() * 160, 0.12, 0.07 * vol, 'sine', 1260);
-        }
+        this.synthNoise(t, 0.14, 0.08 * vol, 1400, 2900, this.fxGain);
+        this.synthNote(this.fxGain, t, 360, 0.12, 0.05 * vol, 'triangle', 430, 1200);
         break;
       }
       case 'wallHit': {
-        this.duck(0.52, 0.24);
-        this.playBuffer('sfxCrash', 0.72 * vol, 1.15) || this.playBuffer('boom', 0.65 * vol, 1.3);
-        this.synthKick(t, 0.55 * vol);
-        this.synthNote(this.fxGain, t, 310, 0.18, 0.34 * vol, 'square', 95, 1600);
-        this.synthNoise(t, 0.2, 0.3 * vol, 1800, 7500);
+        this.duck(0.7, 0.18);
+        this.synthKick(t, 0.4 * vol);
+        this.synthNote(this.fxGain, t, 210, 0.13, 0.2 * vol, 'triangle', 88, 900);
         break;
       }
       case 'wallScrape': {
-        this.synthNoise(t, 0.13, 0.2 * vol, 3200, 9200);
-        this.synthNote(this.fxGain, t, 880, 0.11, 0.12 * vol, 'sawtooth', 620, 4000);
+        this.synthNote(this.fxGain, t, 260, 0.08, 0.12 * vol, 'sine', 165, 800);
         break;
       }
       case 'crashHeavy': {
-        this.duck(0.38, 0.35);
-        this.playBuffer('sfxCrash', 0.9 * vol, 0.96) || this.playBuffer('boom', 0.92 * vol, 1.05);
-        this.synthKick(t, 0.72 * vol);
-        this.synthNoise(t, 0.28, 0.38 * vol, 600, 3800);
+        this.duck(0.58, 0.22);
+        this.playBuffer('boom', 0.66 * vol, 1.12);
+        this.synthKick(t, 0.48 * vol);
+        this.synthNote(this.fxGain, t, 310, 0.14, 0.22 * vol, 'triangle', 125, 1100);
+        this.synthNote(this.fxGain, t + 0.03, 520, 0.11, 0.13 * vol, 'sine', 240);
         break;
       }
       case 'pinBounce': {
-        this.synthNote(this.fxGain, t, 760, 0.14, 0.34 * vol, 'triangle', 1120);
-        this.synthNote(this.fxGain, t, 380, 0.12, 0.25 * vol, 'sine', 240);
+        this.synthNote(this.fxGain, t, 760, 0.12, 0.25 * vol, 'triangle', 1100);
         break;
       }
       case 'bodyBump': {
-        this.synthKick(t, 0.42 * vol);
-        this.synthNoise(t, 0.1, 0.2 * vol, 900, 3200);
+        this.synthKick(t, 0.3 * vol);
         break;
       }
       case 'puncture': {
-        // Sharp air-burst hiss + rubber pop!
-        this.synthNote(this.fxGain, t, 460, 0.08, 0.44 * vol, 'sawtooth', 110);
-        this.synthNoise(t + 0.02, 0.34, 0.36 * vol, 2400, 9500);
+        this.synthNote(this.fxGain, t, 460, 0.08, 0.3 * vol, 'sawtooth', 110);
+        this.synthNoise(t + 0.02, 0.24, 0.24 * vol, 2400, 9000, this.fxGain);
         break;
       }
       case 'reverse': {
-        this.duck(0.5, 0.3);
-        this.synthNoise(t, 0.24, 0.3 * vol, 1900, 5200);
-        this.synthNote(this.fxGain, t, 540, 0.12, 0.35 * vol, 'square', 410);
-        this.synthNote(this.fxGain, t + 0.14, 410, 0.15, 0.35 * vol, 'square', 280);
+        this.duck(0.62, 0.22);
+        this.synthNote(this.fxGain, t, 540, 0.11, 0.25 * vol, 'square', 410);
+        this.synthNote(this.fxGain, t + 0.13, 410, 0.14, 0.25 * vol, 'square', 280);
         break;
       }
       case 'banana': {
-        // Classic cartoon slip whistle + screech!
-        this.synthNote(this.fxGain, t, 680, 0.16, 0.34 * vol, 'sine', 1320);
-        this.synthNote(this.fxGain, t + 0.15, 1320, 0.22, 0.32 * vol, 'sine', 340);
-        this.synthNoise(t + 0.05, 0.22, 0.2 * vol, 2600, 6200);
+        this.synthNote(this.fxGain, t, 680, 0.14, 0.25 * vol, 'sine', 1280);
+        this.synthNote(this.fxGain, t + 0.14, 1280, 0.18, 0.23 * vol, 'sine', 340);
         break;
       }
       case 'electric': {
-        this.duck(0.45, 0.32);
-        this.playBuffer('sfxZap', 0.85 * vol, 1.0);
-        for (let k = 0; k < 4; k++) {
-          this.synthNote(this.fxGain, t + k * 0.045, 1500 - k * 210, 0.05, 0.28 * vol, 'sawtooth', 420);
-        }
-        this.synthNoise(t, 0.25, 0.32 * vol, 2800, 11000);
+        this.duck(0.58, 0.24);
+        this.playBuffer('sfxZap', 0.66 * vol, 1.0);
+        this.synthNote(this.fxGain, t, 1400, 0.09, 0.18 * vol, 'sawtooth', 420);
         break;
       }
       case 'brake': {
-        this.synthNote(this.fxGain, t, 320, 0.25, 0.3 * vol, 'sawtooth', 120, 900);
+        this.synthNote(this.fxGain, t, 300, 0.2, 0.2 * vol, 'sawtooth', 120, 850);
         break;
       }
       case 'jump': {
-        this.synthNote(this.fxGain, t, 340, 0.24, 0.32 * vol, 'triangle', 920);
+        this.synthKick(t, 0.4 * vol);
+        this.synthNoise(t, 0.4, 0.32 * vol, 1600, 7800, this.fxGain);
+        this.synthNote(this.fxGain, t, 220, 0.3, 0.2 * vol, 'sawtooth', 760, 2200);
         break;
       }
       case 'roster': {
-        this.duck(0.5, 0.35);
-        this.playBuffer('pass', 0.82 * vol, 1.28);
-        this.synthNote(this.fxGain, t, 440, 0.16, 0.3 * vol, 'triangle', 880);
-        this.synthNote(this.fxGain, t + 0.1, 660, 0.22, 0.3 * vol, 'triangle', 1320);
+        this.duck(0.6, 0.26);
+        this.playBuffer('pass', 0.66 * vol, 1.25);
+        this.synthNote(this.fxGain, t, 440, 0.15, 0.22 * vol, 'triangle', 880);
         break;
       }
       case 'shield': {
-        this.synthNote(this.fxGain, t, 620, 0.24, 0.35 * vol, 'sine', 1240);
-        this.synthNote(this.fxGain, t + 0.05, 930, 0.24, 0.28 * vol, 'triangle', 1560);
+        this.synthNote(this.fxGain, t, 620, 0.2, 0.25 * vol, 'sine', 1240);
         break;
       }
       case 'warning': {
-        this.synthNote(this.fxGain, t, 960, 0.1, 0.3 * vol, 'square', 960);
-        this.synthNote(this.fxGain, t + 0.14, 960, 0.1, 0.3 * vol, 'square', 960);
+        this.synthNote(this.fxGain, t, 960, 0.09, 0.22 * vol, 'square', 960);
+        this.synthNote(this.fxGain, t + 0.13, 960, 0.09, 0.22 * vol, 'square', 960);
         break;
       }
       case 'pass': {
-        this.playBuffer('pass', 0.72 * vol, 1.0);
+        this.playBuffer('pass', 0.54 * vol, 1.0);
         break;
       }
       case 'duel': {
-        this.playBuffer('boom', 0.75 * vol, 1.15);
+        this.playBuffer('boom', 0.6 * vol, 1.15);
         break;
       }
     }
   }
 
-  public playFinishCelebration() {
+  public playFinishCelebration(stopMusic = true) {
     const ctx = this.unlock();
-    this.stopRaceMusic();
+    if (stopMusic) {
+      this.stopRaceMusic();
+    } else {
+      // Mid-race winner confirmed (e.g., 1st place / top N / rank K): duck BGM smoothly while applause plays!
+      this.duck(0.26, 3.1);
+    }
     if (!ctx || !this.fxGain || !this.config.enabled || this.config.fxVol <= 0) return;
 
     this.stopFinishClip();
@@ -428,14 +574,13 @@ export class AudioEngine {
       this.activeFinishSrc = src;
     }
 
-    // Triumphant KartRider victory fanfare chord right after whistle!
     const t = ctx.currentTime + 0.42;
     for (const [idx, midi] of [60, 64, 67, 72].entries()) {
-      this.synthNote(this.fxGain, t + idx * 0.07, this.midiHz(midi), 0.75, 0.24, 'triangle', this.midiHz(midi));
+      this.synthNote(this.fxGain, t + idx * 0.07, this.midiHz(midi), 0.72, 0.2, 'triangle', this.midiHz(midi));
     }
   }
 
-  private playBuffer(key: string, gainVal = 0.8, rate = 1.0): boolean {
+  private playBuffer(key: string, gainVal = 0.7, rate = 1.0): boolean {
     if (!this.ctx || !this.fxGain) return false;
     const buf = this.buffers.get(key);
     if (!buf) return false;
@@ -504,7 +649,7 @@ export class AudioEngine {
     osc.stop(t + dur + 0.02);
   }
 
-  private synthNoise(t: number, dur: number, level: number, loHz: number, hiHz: number) {
+  private synthNoise(t: number, dur: number, level: number, loHz: number, hiHz: number, dest: AudioNode) {
     if (!this.ctx || !this.fxGain) return;
     const len = Math.max(1, Math.floor(this.ctx.sampleRate * dur));
     const buf = this.ctx.createBuffer(1, len, this.ctx.sampleRate);
@@ -524,7 +669,7 @@ export class AudioEngine {
 
     src.connect(filt);
     filt.connect(g);
-    g.connect(this.fxGain);
+    g.connect(dest);
     src.start(t);
     src.stop(t + dur + 0.02);
   }

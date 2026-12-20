@@ -1,6 +1,7 @@
 import * as THREE from 'three';
+import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import type { CourseConfig, RacerState } from '@/types/game';
-import { DRIVERS, clamp, smooth, trackBank, trackPoint, trackSlope, trackTurn } from './tracks';
+import { DRIVERS, clamp, smooth, trackBank, trackPoint, trackSlope, trackTurn, trackYaw } from './tracks';
 import {
   SHARED_GEO,
   addGroup,
@@ -15,80 +16,57 @@ const { sin, cos, PI } = Math;
 const SNOW = '#fffdf9';
 const INK = '#221717';
 const COAL = '#2f201f';
-const CAR_INK = '#0c141f';
-const ALLOY = '#d4e6f5';
+const CAR_INK = '#0d141d';
 const RUBBER = '#11151d';
 
-const hideMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.72, metalness: 0.05 });
+const hideMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.68, metalness: 0.06 });
 const faceMat = new THREE.MeshBasicMaterial({ vertexColors: true });
-const shellTrimMat = new THREE.MeshPhongMaterial({ vertexColors: true, specular: 0x4f6480, shininess: 48 });
+const shellTrimMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.32, metalness: 0.62 });
 const ledsMat = new THREE.MeshBasicMaterial({ vertexColors: true });
-const helmetVisorMat = new THREE.MeshPhongMaterial({
-  color: 0x0f273c,
-  emissive: 0x104c75,
-  emissiveIntensity: 0.45,
-  specular: 0x9df0ff,
-  shininess: 110,
-  transparent: true,
-  opacity: 0.78,
-});
 
-// Lazy-loaded Nano Banana 3 textures applied directly onto the 3D karts
-let liveryTex: THREE.Texture | null = null;
-let emblemTex: THREE.Texture | null = null;
-const texLoader = new THREE.TextureLoader();
-
-function getLiveryTexture(): THREE.Texture {
-  if (!liveryTex) {
-    liveryTex = texLoader.load('/assets/kart/kart-livery-decal.jpg');
-    liveryTex.colorSpace = THREE.SRGBColorSpace;
-    liveryTex.wrapS = THREE.RepeatWrapping;
-    liveryTex.wrapT = THREE.RepeatWrapping;
-    liveryTex.repeat.set(1.4, 1.4);
-  }
-  return liveryTex;
-}
-
-function getEmblemTexture(): THREE.Texture {
-  if (!emblemTex) {
-    emblemTex = texLoader.load('/assets/kart/kart-hero-emblem.jpg');
-    emblemTex.colorSpace = THREE.SRGBColorSpace;
-  }
-  return emblemTex;
-}
-
-let enamelMats: THREE.MeshPhongMaterial[] | null = null;
-let glazingMat: THREE.MeshPhongMaterial | null = null;
+let enamelMats: THREE.MeshPhysicalMaterial[] | null = null;
+let glazingMat: THREE.MeshPhysicalMaterial | null = null;
 let nitroFlameMat: THREE.MeshBasicMaterial | null = null;
 let driftFlameMat: THREE.MeshBasicMaterial | null = null;
+let thrusterJetMat: THREE.MeshBasicMaterial | null = null;
+let sideGasJetMat: THREE.MeshBasicMaterial | null = null;
 let brakeLightMat: THREE.MeshBasicMaterial | null = null;
-let emblemMat: THREE.MeshBasicMaterial | null = null;
+
+// Cached Blender 5.3.0 Showroom Tesla Roadster 2.0 / Überturbine GLB prototypes
+interface PendingBlenderKart {
+  car: THREE.Group;
+  id: number;
+  chassisSlot: THREE.Group;
+}
+let blenderLoadStarted = false;
+let blenderChassisProto: THREE.Group | null = null;
+let blenderWheelProto: THREE.Group | null = null;
+const pendingBlenderKarts = new Set<PendingBlenderKart>();
 
 function ensureKartMaterials() {
   if (enamelMats) return;
   const env = getStudioEnvMap();
-  const livery = getLiveryTexture();
+  // Pure showroom Tesla Metallic Clearcoat / Brushed Stainless / Satin Pearl Paint Finish!
   enamelMats = DRIVERS.map(
     (d) =>
-      new THREE.MeshPhongMaterial({
+      new THREE.MeshPhysicalMaterial({
         color: d.livery,
-        map: livery,
-        specular: 0x95b8d9,
-        shininess: 92,
+        roughness: d.id === 2 ? 0.16 : 0.2, // Cyber silver extra brushed stainless sheen!
+        metalness: d.id === 2 ? 0.84 : 0.62,
+        clearcoat: 1.0,
+        clearcoatRoughness: 0.06,
         envMap: env,
-        combine: THREE.MixOperation,
-        reflectivity: 0.28,
+        envMapIntensity: 1.4,
       }),
   );
-  glazingMat = new THREE.MeshPhongMaterial({
-    color: 0x112b42,
-    specular: 0xc2f2ff,
-    shininess: 110,
+  glazingMat = new THREE.MeshPhysicalMaterial({
+    color: 0x0a1726,
+    roughness: 0.08,
+    metalness: 0.15,
+    transmission: 0.15,
     transparent: true,
-    opacity: 0.68,
+    opacity: 0.78,
     envMap: env,
-    combine: THREE.MixOperation,
-    reflectivity: 0.44,
     side: THREE.DoubleSide,
     depthWrite: false,
   });
@@ -96,8 +74,8 @@ function ensureKartMaterials() {
     map: makeCanvasTexture(64, 128, (c, w, h) => {
       const g = c.createLinearGradient(0, 0, 0, h);
       g.addColorStop(0, '#ffffff');
-      g.addColorStop(0.18, '#66f7ff');
-      g.addColorStop(0.55, '#198cffcc');
+      g.addColorStop(0.2, '#62f9ff');
+      g.addColorStop(0.58, '#1788ffcc');
       g.addColorStop(1, '#0944ff00');
       c.fillStyle = g;
       c.fillRect(0, 0, w, h);
@@ -122,161 +100,252 @@ function ensureKartMaterials() {
     depthWrite: false,
     side: THREE.DoubleSide,
   });
-  brakeLightMat = new THREE.MeshBasicMaterial({ color: '#ff2e2e' });
-  emblemMat = new THREE.MeshBasicMaterial({
-    map: getEmblemTexture(),
-    transparent: false,
+  // SpaceX Cold-Gas Vertical Thruster Mach-Diamond Jet Texture (white-hot core -> icy blue plume)
+  thrusterJetMat = new THREE.MeshBasicMaterial({
+    map: makeCanvasTexture(64, 128, (c, w, h) => {
+      const g = c.createLinearGradient(0, 0, 0, h);
+      g.addColorStop(0, '#ffffff');
+      g.addColorStop(0.24, '#e6f9ff');
+      g.addColorStop(0.55, '#7ad8ffbb');
+      g.addColorStop(0.82, '#4ba8e855');
+      g.addColorStop(1, '#3a88cc00');
+      c.fillStyle = g;
+      c.fillRect(0, 0, w, h);
+    }),
+    blending: THREE.AdditiveBlending,
+    transparent: true,
+    depthWrite: false,
+    side: THREE.DoubleSide,
   });
+  // SpaceX Side Attitude-Control Cold-Gas Plume Texture
+  sideGasJetMat = new THREE.MeshBasicMaterial({
+    map: makeCanvasTexture(128, 64, (c, w, h) => {
+      const g = c.createLinearGradient(0, 0, w, 0);
+      g.addColorStop(0, '#ffffffea');
+      g.addColorStop(0.25, '#cfefffcc');
+      g.addColorStop(0.65, '#99cce866');
+      g.addColorStop(1, '#7ab8dd00');
+      c.fillStyle = g;
+      c.fillRect(0, 0, w, h);
+    }),
+    blending: THREE.AdditiveBlending,
+    transparent: true,
+    depthWrite: false,
+    side: THREE.DoubleSide,
+  });
+  brakeLightMat = new THREE.MeshBasicMaterial({ color: '#ff2424' });
 }
 
-// Upgraded animal heads with racing goggles & sporty details
+// =========================================================================
+// REQUIREMENT #9: 8 COMPLETELY DISTINCT 3D ANIMAL DRIVER SILHOUETTES!
+// (Each animal has unique head shape, snout, ears, and signature racing gear — NO generic blob helmet!)
+// =========================================================================
 function headMesh(id: number): THREE.BufferGeometry {
   const driver = DRIVERS[id];
-  return sculpt('head_v2_' + id, (o, line) => {
+  return sculpt('distinct_head_v3_' + id, (o, line) => {
     const c = driver.coat;
     const d = driver.dark;
-    const light = id === 3 ? '#d8a87e' : SNOW;
-    o(c, 0, 0.015, 0, 0.815, 0.725, 0.694);
-    for (const k of [-1, 1]) {
-      o(c, 0.475 * k, -0.127, 0.155, 0.357, 0.379, 0.41, k * 0.16);
-      if ([1, 4, 5, 7].includes(id)) {
-        o(light, 0.415 * k, -0.214, 0.407, 0.36, 0.251, 0.198, k * 0.25);
-        o(light, 0.65 * k, -0.128, 0.318, 0.207, 0.245, 0.135, -k * 0.82, SHARED_GEO.cone);
-      }
-      if (id === 2 || id === 6) o(d, 0.347 * k, 0.073, 0.537, 0.273, 0.251, 0.141, -k * 0.53);
-      if (id === 2) {
-        o('#c9c5b8', 0.35 * k, 0.316, 0.492, 0.236, 0.089, 0.099, -k * 0.35);
-        o(d, 0.632 * k, 0.041, 0.373, 0.21, 0.157, 0.109, -k * 0.38);
-      }
-      if (id === 5) {
-        o(SNOW, 0.299 * k, 0.035, 0.544, 0.252, 0.279, 0.143, -k * 0.49);
-        o('#eee9de', 0.126 * k, -0.016, 0.612, 0.182, 0.188, 0.12, k * 0.35);
-      }
-      if (id === 1 || id === 4) {
-        o(d, k * 0.263, 0.514, 0.446, 0.048, 0.177, 0.041, -k * 0.45);
-        for (let j = 0; j < 2; j++) {
-          o(d, k * (0.682 - 0.04 * j), 0.06 - j * 0.154, 0.431, 0.139, 0.039, 0.052, k * (0.32 - j * 0.32));
-        }
-      }
-      if (id === 0) o('#f6e8d7', k * 0.107, 0.244, 0.593, 0.122, 0.307, 0.064, k * 0.28);
-      if (id === 7) o('#d97742', k * 0.36, 0.381, 0.493, 0.16, 0.083, 0.057, k * 0.46);
-      o(light, k * 0.141, -0.171, 0.649, 0.237, 0.17, 0.155, -k * 0.19);
-      if ([0, 1, 4, 7].includes(id)) {
-        for (let j = 0; j < 2; j++) {
-          line(
-            '#433025',
-            [
-              [k * 0.251, -0.171 - j * 0.058, 0.792],
-              [k * 0.47, -0.155 - j * 0.084, 0.713],
-              [k * 0.697, -0.139 - j * 0.139, 0.546],
-            ],
-            0.009,
-          );
-        }
-      }
-    }
-    if (id === 1 || id === 4) o(d, 0, 0.573, 0.406, 0.056, 0.188, 0.058);
-    if (id === 5) o(SNOW, 0, 0.147, 0.651, 0.104, 0.247, 0.051);
-    o(id === 0 ? '#905e59' : INK, 0, -0.092, 0.81, id === 0 ? 0.095 : 0.123, 0.076, 0.076);
-    o('#ffffff', -0.038, -0.062, 0.877, 0.027, 0.012, 0.008);
 
-    // Sporty KartRider Helmet Rim + Goggle Band on Forehead
-    o(driver.livery, 0, 0.28, -0.08, 0.84, 0.56, 0.72);
-    o(driver.accent, 0, 0.62, -0.04, 0.16, 0.22, 0.58); // Aero helmet fin
-    o('#16212e', 0, 0.36, 0.58, 0.72, 0.14, 0.22); // Goggle frame
-    for (const k of [-1, 1]) {
-      o(driver.accent, k * 0.28, 0.37, 0.68, 0.22, 0.14, 0.09); // Glowing goggle lenses
+    if (id === 0) {
+      // 0: 토끼 (RABBIT) — Slim oval bunny face, puffy cheeks, pink nose, cute buck teeth, goggles on forehead!
+      o(c, 0, 0.04, 0, 0.72, 0.78, 0.68);
+      for (const k of [-1, 1]) {
+        o('#fff5eb', k * 0.34, -0.14, 0.36, 0.32, 0.28, 0.28);
+        o('#ff9eb5', k * 0.44, -0.1, 0.52, 0.14, 0.09, 0.06); // Blush
+      }
+      o('#ff7b9c', 0, -0.06, 0.76, 0.1, 0.07, 0.08); // Pink bunny nose
+      o('#ffffff', 0, -0.26, 0.74, 0.16, 0.13, 0.06, 0, SHARED_GEO.cube); // Buck teeth!
+      // Slim cyan racing goggles band on forehead (keeps tall bunny ears 100% exposed!)
+      o('#182838', 0, 0.42, 0.52, 0.62, 0.11, 0.18);
+      for (const k of [-1, 1]) o('#4cf5ff', k * 0.22, 0.42, 0.62, 0.18, 0.12, 0.08);
+    } else if (id === 1) {
+      // 1: 호랑이 (TIGER) — Wide fierce jaw, big spiky cheek mane tufts, bold black 王 forehead stripes!
+      o(c, 0, 0.02, 0, 0.88, 0.74, 0.72);
+      for (const k of [-1, 1]) {
+        // Spiky tiger cheek ruff spikes!
+        o(SNOW, k * 0.76, -0.12, 0.18, 0.28, 0.26, 0.16, -k * 0.9, SHARED_GEO.cone);
+        o(c, k * 0.84, 0.08, 0.12, 0.24, 0.24, 0.14, -k * 1.15, SHARED_GEO.cone);
+        o(SNOW, k * 0.24, -0.2, 0.64, 0.3, 0.22, 0.22); // Strong tiger muzzle pads
+        // Bold cheek stripes
+        for (let j = 0; j < 2; j++) o(d, k * 0.74, 0.14 - j * 0.18, 0.36, 0.2, 0.055, 0.08, k * 0.22, SHARED_GEO.cube);
+      }
+      // Classic King (王) Forehead Stripes!
+      o(d, 0, 0.48, 0.56, 0.07, 0.3, 0.07, 0, SHARED_GEO.cube);
+      o(d, 0, 0.58, 0.54, 0.38, 0.06, 0.07, 0, SHARED_GEO.cube);
+      o(d, 0, 0.42, 0.6, 0.32, 0.06, 0.07, 0, SHARED_GEO.cube);
+      o('#2b1814', 0, -0.1, 0.86, 0.16, 0.1, 0.1);
+      // Sporty orange racing visor shade
+      o('#141c24', 0, 0.32, 0.64, 0.72, 0.08, 0.18, 0, SHARED_GEO.cube);
+    } else if (id === 2) {
+      // 2: 너구리 (RACCOON) — Pointed fox-like tapered snout, big black bandit mask, BACKWARDS RACING CAP!
+      o(c, 0, 0.0, 0, 0.82, 0.68, 0.68);
+      // Pointed tapered raccoon snout!
+      o('#e8eff5', 0, -0.16, 0.76, 0.34, 0.24, 0.46, 0, SHARED_GEO.cone, PI / 2);
+      o(INK, 0, -0.14, 1.0, 0.11, 0.09, 0.09); // Tip nose
+      // Iconic black bandit mask
+      for (const k of [-1, 1]) {
+        o(d, k * 0.34, 0.08, 0.54, 0.34, 0.26, 0.16, -k * 0.38);
+        o('#e2eaf2', k * 0.56, -0.14, 0.26, 0.28, 0.26, 0.22);
+      }
+      // Backwards Ice-Blue Street Racing Cap (with rear brim sticking out the back!)
+      o('#2986e8', 0, 0.46, -0.02, 0.68, 0.34, 0.64);
+      o('#63f3ff', 0, 0.38, -0.68, 0.58, 0.07, 0.52, 0, SHARED_GEO.cube, -0.12); // Backwards cap visor!
+    } else if (id === 3) {
+      // 3: 곰 (BEAR) — Broad heavy square-round bear head, prominent big round snout, AVIATOR PILOT GOGGLES!
+      o(c, 0, 0.06, 0, 0.94, 0.86, 0.84);
+      // Big prominent bear muzzle!
+      o('#deb083', 0, -0.16, 0.76, 0.42, 0.34, 0.34);
+      o('#2b150e', 0, -0.04, 1.04, 0.18, 0.12, 0.11); // Big bear nose
+      // Classic crimson-brass aviator pilot goggles resting on wide forehead!
+      o('#3a1b15', 0, 0.48, 0.58, 0.86, 0.14, 0.16, 0, SHARED_GEO.cube);
+      for (const k of [-1, 1]) {
+        o('#e8a938', k * 0.28, 0.48, 0.7, 0.24, 0.22, 0.12);
+        o('#72e8ff', k * 0.28, 0.48, 0.75, 0.17, 0.15, 0.07);
+      }
+    } else if (id === 4) {
+      // 4: 고양이 (CAT) — Sleek narrow angular cat face, 6 crisp long whiskers, MINI GOLD CROWN + PRO HEADSET!
+      o(c, 0, 0.0, 0, 0.78, 0.66, 0.64);
+      for (const k of [-1, 1]) {
+        o(SNOW, k * 0.2, -0.18, 0.58, 0.24, 0.17, 0.16);
+        for (let j = 0; j < 3; j++) {
+          line('#3d291a', [[k * 0.36, -0.12 - j * 0.07, 0.62], [k * 0.88, -0.08 - j * 0.12, 0.5]], 0.015);
+        }
+      }
+      o('#ff7c8c', 0, -0.1, 0.76, 0.09, 0.06, 0.07);
+      // Stylish Mini Gold Crown tilted on top!
+      o('#ffcf33', 0, 0.74, 0.06, 0.32, 0.18, 0.32, 0, SHARED_GEO.disk);
+      for (const ang of [0, 1.25, 2.5, 3.75, 5.0]) {
+        o('#ffe86b', cos(ang) * 0.22, 0.89, 0.06 + sin(ang) * 0.22, 0.09, 0.2, 0.09, 0, SHARED_GEO.cone);
+      }
+      // Mic boom headset on right side
+      line('#263242', [[0.76, 0.04, 0.1], [0.68, -0.14, 0.5], [0.34, -0.22, 0.72]], 0.025);
+      o('#4df5ff', 0.32, -0.22, 0.74, 0.06, 0.06, 0.06);
+    } else if (id === 5) {
+      // 5: 허스키 (HUSKY) — Elongated wolf muzzle, sharp dark V-mask, COOL CYBER VISOR SUNGLASSES!
+      o(d, 0, 0.06, -0.04, 0.8, 0.76, 0.72);
+      o(SNOW, 0, -0.1, 0.28, 0.74, 0.54, 0.54);
+      // Long husky wolf snout!
+      o(SNOW, 0, -0.16, 0.78, 0.34, 0.25, 0.5, 0, SHARED_GEO.cube);
+      o('#1a222e', 0, -0.07, 1.06, 0.14, 0.1, 0.1);
+      // Forehead white diamond blaze
+      o(SNOW, 0, 0.36, 0.62, 0.16, 0.28, 0.08);
+      // Sleek Futuristic Wrap-Around Cobalt Cyber Sunglasses!
+      o('#13294d', 0, 0.15, 0.68, 0.86, 0.24, 0.16, 0, SHARED_GEO.cube);
+      o('#5cf7ff', 0, 0.15, 0.76, 0.78, 0.15, 0.05, 0, SHARED_GEO.cube);
+    } else if (id === 6) {
+      // 6: 판다 (PANDA) — Extra-chubby round marshmallow cheeks, huge iconic black oval eye patches, NEON HEADBAND!
+      o(SNOW, 0, 0.02, 0, 0.92, 0.8, 0.78);
+      for (const k of [-1, 1]) {
+        o(SNOW, k * 0.56, -0.16, 0.22, 0.44, 0.38, 0.36); // Super chubby cheeks
+        o(d, k * 0.34, 0.1, 0.6, 0.32, 0.36, 0.16, -k * 0.35); // Huge iconic panda eye patches!
+      }
+      o(d, 0, -0.1, 0.82, 0.16, 0.1, 0.1);
+      // Aurora-Mint Athletic Racing Headband + trailing ribbon!
+      o('#18e0c2', 0, 0.44, 0.02, 0.88, 0.14, 0.78, 0, SHARED_GEO.disk);
+      o('#b4ff57', 0, 0.46, 0.74, 0.24, 0.12, 0.08, 0, SHARED_GEO.cube);
+    } else {
+      // 7: 여우 (FOX) — Sharp sleek triangular fox face, long pointed orange-white snout, CORAL SCOUTER VISOR!
+      o(c, 0, 0.0, 0, 0.76, 0.68, 0.68);
+      for (const k of [-1, 1]) {
+        o(SNOW, k * 0.56, -0.16, 0.24, 0.36, 0.26, 0.22, -k * 0.6, SHARED_GEO.cone); // Flared fluffy white fox cheeks!
+      }
+      // Sharp elongated fox snout!
+      o(c, 0, -0.14, 0.78, 0.32, 0.22, 0.56, 0, SHARED_GEO.cone, PI / 2);
+      o(SNOW, 0, -0.22, 0.74, 0.28, 0.14, 0.44, 0, SHARED_GEO.cone, PI / 2);
+      o(INK, 0, -0.12, 1.08, 0.1, 0.08, 0.08);
+      // High-tech Coral Scouter Eyepiece over left eye!
+      o('#ff4f8b', 0.34, 0.14, 0.66, 0.34, 0.24, 0.1, 0, SHARED_GEO.cube);
+      o('#ffe066', 0.62, 0.14, 0.38, 0.12, 0.14, 0.44, 0, SHARED_GEO.cube);
     }
   });
 }
 
 function earMesh(id: number, k: number): THREE.BufferGeometry {
   const driver = DRIVERS[id];
-  return sculpt(`ear_v2_${id}_${k}`, (o) => {
+  return sculpt(`distinct_ear_v3_${id}_${k}`, (o) => {
     const c = driver.coat;
     const d = driver.dark;
     if (id === 0) {
-      o(c, 0, 0.242, 0, 0.156, 0.494, 0.122);
-      o('#c28175', 0, 0.294, 0.075, 0.093, 0.365, 0.067);
-    } else if ([1, 3, 6].includes(id)) {
-      o(id === 6 ? d : c, 0, 0.075, 0, 0.261, 0.262, 0.154);
-      o(id === 6 ? '#393538' : d, 0, 0.101, 0.097, 0.16, 0.166, 0.08);
+      // Rabbit: GIANT tall iconic upright ears!
+      o(c, 0, 0.56, 0, 0.19, 0.96, 0.15);
+      o('#ff9bb3', 0, 0.58, 0.08, 0.11, 0.76, 0.08);
+    } else if (id === 3 || id === 6) {
+      // Bear & Panda: Chunky wide round ears
+      o(id === 6 ? d : c, 0, 0.12, 0, 0.34, 0.34, 0.18);
+      o(id === 6 ? '#333a42' : d, 0, 0.12, 0.1, 0.2, 0.2, 0.09);
+    } else if (id === 1) {
+      // Tiger: Medium rounded striped ears
+      o(c, 0, 0.1, 0, 0.28, 0.28, 0.16);
+      o(d, 0, 0.14, -0.06, 0.22, 0.16, 0.12);
+      o('#ffe0b5', 0, 0.1, 0.09, 0.15, 0.15, 0.08);
+    } else if (id === 7) {
+      // Fox: HUGE oversized flared triangular ears with iconic black tips!
+      o(c, 0, 0.32, 0, 0.4, 0.88, 0.26, 0, SHARED_GEO.cone);
+      o(d, 0, 0.66, 0, 0.18, 0.34, 0.16, 0, SHARED_GEO.cone);
+      o(SNOW, 0, 0.26, 0.12, 0.22, 0.55, 0.14, 0, SHARED_GEO.cone);
+    } else if (id === 5) {
+      // Husky: Tall sharp wolf ears
+      o(d, 0, 0.28, 0, 0.28, 0.72, 0.22, 0, SHARED_GEO.cone);
+      o('#f0dec8', 0, 0.24, 0.09, 0.16, 0.46, 0.12, 0, SHARED_GEO.cone);
+    } else if (id === 4) {
+      // Cat: Crisp sleek triangular ears
+      o(c, 0, 0.24, 0, 0.3, 0.64, 0.22, 0, SHARED_GEO.cone);
+      o('#ff9ca8', 0, 0.22, 0.09, 0.17, 0.4, 0.12, 0, SHARED_GEO.cone);
     } else {
-      const h = id === 2 ? 0.45 : 0.62;
-      o(id === 7 ? d : c, 0, 0.153, 0, 0.295, h, 0.235, 0, SHARED_GEO.cone);
-      o(id === 5 ? '#ead6bf' : '#bd8171', 0, 0.138, 0.094, 0.177, h * 0.61, 0.143, 0, SHARED_GEO.cone);
+      // Raccoon: Wide alert ears peeking out from cap sides
+      o(c, 0, 0.2, 0, 0.3, 0.52, 0.2, 0, SHARED_GEO.cone);
+      o(d, 0, 0.2, 0.08, 0.18, 0.32, 0.11, 0, SHARED_GEO.cone);
     }
   });
 }
 
 export function faceGeo(mood: string, blink: boolean): THREE.BufferGeometry {
-  return sculpt(`face_${mood}_${blink ? 1 : 0}`, (o, line) => {
+  return sculpt(`face_v3_${mood}_${blink ? 1 : 0}`, (o, line) => {
     const sad = mood === 'bad' || mood === 'cry';
     const joy = mood === 'joy';
     const happy = mood === 'happy';
     for (const k of [-1, 1]) {
-      const x = k * 0.325;
-      const y = 0.11;
+      const x = k * 0.31;
+      const y = 0.12;
       const curve = (col: string, seq: [number, number][], r = 0.026) =>
         line(
           col,
-          seq.map(([dx, dy]) => [x + k * dx, y + dy, 0.718]),
+          seq.map(([dx, dy]) => [x + k * dx, y + dy, 0.72]),
           r,
         );
       if (mood === 'stun') {
         const pts: [number, number, number][] = [];
-        for (let j = 0; j <= 23; j++) {
-          const a = j * 0.59;
-          const r = (0.135 * j) / 23;
-          pts.push([x + cos(a) * r, y + sin(a) * r, 0.716]);
+        for (let j = 0; j <= 20; j++) {
+          const a = j * 0.62;
+          const r = (0.13 * j) / 20;
+          pts.push([x + cos(a) * r, y + sin(a) * r, 0.72]);
         }
-        o('#fff6d6', x, y, 0.681, 0.159, 0.155, 0.031);
-        line('#352325', pts, 0.021);
+        o('#fff6d6', x, y, 0.69, 0.15, 0.15, 0.03);
+        line('#352325', pts, 0.02);
       } else if (mood === 'cry') {
-        curve(INK, [[0.113, 0.105], [-0.09, 0], [0.113, -0.055]], 0.035);
-        line(
-          '#55b6e7',
-          [
-            [x, 0.072, 0.748],
-            [x * 1.14, -0.057, 0.742],
-            [x * 1.28, -0.185, 0.69],
-            [x * 1.4, -0.292, 0.629],
-          ],
-          0.044,
-        );
+        curve(INK, [[0.11, 0.1], [-0.08, 0], [0.11, -0.05]], 0.034);
+        line('#55b6e7', [[x, 0.07, 0.75], [x * 1.15, -0.08, 0.74], [x * 1.3, -0.25, 0.67]], 0.042);
       } else if (blink || happy) {
-        curve(INK, [[-0.125, -0.015], [0, happy ? 0.095 : 0.005], [0.126, -0.015]], happy ? 0.036 : 0.025);
+        curve(INK, [[-0.12, -0.015], [0, happy ? 0.095 : 0.005], [0.12, -0.015]], happy ? 0.036 : 0.024);
       } else {
-        const r = joy ? 1.21 : 1;
-        o('#fffbeb', x, y, 0.654, 0.141 * r, 0.157 * r, 0.069);
-        o(INK, x - k * 0.014, y, 0.698, 0.113 * r, 0.14 * r, 0.055);
-        o(joy ? '#ae6d18' : '#644027', x - k * 0.014, y - 0.029, 0.735, 0.088 * r, 0.091 * r, 0.025);
-        o('#111214', x - k * 0.014, y + 0.01, 0.748, 0.076 * r, 0.101 * r, 0.025);
-        if (joy) {
-          for (const a of [0, Math.PI / 2]) o('#ffdf58', x, y, 0.787, 0.028, 0.117, 0.022, a);
-          o('#fffde9', x, y, 0.801, 0.048, 0.05, 0.019);
-        } else {
-          o('#ffffff', x - 0.041, y + 0.068, 0.775, 0.041, 0.044, 0.019);
-          o('#f0f8ff', x + 0.043, y - 0.049, 0.773, 0.018, 0.019, 0.016);
-        }
+        const r = joy ? 1.18 : 1;
+        o('#fffbeb', x, y, 0.66, 0.135 * r, 0.15 * r, 0.065);
+        o(INK, x - k * 0.012, y, 0.705, 0.108 * r, 0.135 * r, 0.052);
+        o('#ffffff', x - 0.038, y + 0.062, 0.76, 0.04, 0.042, 0.02);
       }
       if (mood !== 'stun') {
-        if (happy || joy) curve(COAL, [[-0.102, 0.221], [0.005, 0.263], [0.099, 0.23]], 0.021);
-        else curve(COAL, [[-0.115, sad ? 0.288 : 0.16], [0.008, sad ? 0.23 : 0.205], [0.107, sad ? 0.177 : 0.235]], 0.026);
+        if (happy || joy) curve(COAL, [[-0.1, 0.22], [0, 0.26], [0.1, 0.23]], 0.022);
+        else curve(COAL, [[-0.11, sad ? 0.28 : 0.17], [0, sad ? 0.23 : 0.21], [0.1, sad ? 0.18 : 0.24]], 0.025);
       }
     }
     if (joy || happy || mood === 'cry' || mood === 'stun') {
-      const w = joy ? 0.203 : happy ? 0.18 : mood === 'cry' ? 0.147 : 0.086;
-      o('#321e22', 0, -0.298, 0.762, w, joy ? 0.149 : 0.114, 0.046);
-      o('#ef837b', 0, -0.354, 0.799, w * 0.69, joy ? 0.078 : 0.044, 0.026);
-      if (happy || joy) o('#fffae7', 0, -0.22, 0.804, w * 0.72, 0.025, 0.015);
+      const w = joy ? 0.18 : happy ? 0.16 : 0.13;
+      o('#321e22', 0, -0.3, 0.76, w, joy ? 0.14 : 0.1, 0.045);
+      o('#ef837b', 0, -0.35, 0.8, w * 0.65, 0.06, 0.025);
     } else if (sad) {
-      line(INK, [[-0.166, -0.343, 0.782], [0, -0.254, 0.806], [0.166, -0.343, 0.782]], 0.026);
+      line(INK, [[-0.15, -0.34, 0.78], [0, -0.26, 0.81], [0.15, -0.34, 0.78]], 0.025);
     } else {
-      line(INK, [[0, -0.147, 0.823], [0, -0.228, 0.819]], 0.018);
-      for (const k of [-1, 1]) {
-        line(INK, [[0, -0.224, 0.821], [k * 0.072, -0.267, 0.815], [k * 0.153, -0.23, 0.807]], 0.02);
-      }
+      line(INK, [[-0.11, -0.25, 0.81], [0, -0.29, 0.82], [0.11, -0.25, 0.81]], 0.022);
     }
   });
 }
@@ -284,48 +353,60 @@ export function faceGeo(mood: string, blink: boolean): THREE.BufferGeometry {
 function buildDriver(id: number, root: THREE.Object3D): THREE.Group {
   const driver = DRIVERS[id];
   const obj = addGroup(root);
-  const head = addGroup(obj, 0, 0.37, 0);
-  const torso = sculpt('body_v2_' + id, (o) => {
-    // Sleek racing suit torso + bright shoulder pads + fluttering scarf collar
-    o('#16202e', 0, -0.43, 0, 0.56, 0.56, 0.45);
-    o(driver.livery, 0, -0.44, 0.24, 0.4, 0.42, 0.22);
-    o(driver.accent, 0, -0.26, 0.02, 0.64, 0.15, 0.5); // Racing collar / scarf ring
-    o('#ffe066', 0, -0.35, 0.46, 0.12, 0.12, 0.04); // Chest racing emblem
+  const head = addGroup(obj, 0, 0.38, 0);
+  const torso = sculpt('distinct_body_v3_' + id, (o) => {
+    const bulk = id === 3 || id === 6 ? 1.15 : id === 0 || id === 4 ? 0.9 : 1.0;
+    o('#141c28', 0, -0.43, 0, 0.56 * bulk, 0.56, 0.45 * bulk);
+    o(driver.livery, 0, -0.44, 0.24, 0.4 * bulk, 0.42, 0.22);
+    o(driver.accent, 0, -0.25, 0.02, 0.64 * bulk, 0.14, 0.5 * bulk);
+    // Distinct animal tail peeking out the back of the cockpit!
+    if (id === 0) {
+      o('#ffffff', 0, -0.58, -0.46, 0.24, 0.24, 0.24); // Fluffy bunny cotton tail
+    } else if (id === 2 || id === 7) {
+      o(driver.coat, 0, -0.46, -0.68, 0.24, 0.24, 0.62, 0, SHARED_GEO.piece, 0.35);
+      o(id === 7 ? SNOW : driver.dark, 0, -0.35, -0.96, 0.22, 0.22, 0.26);
+    }
   });
   addMesh(obj, torso, hideMat);
   addMesh(head, headMesh(id), hideMat);
   const face = addMesh(head, faceGeo('calm', false), faceMat);
+  if (id === 5) face.visible = false; // Husky wears sleek wrap-around cyber sunglasses!
 
-  // Fluttering KartRider racing scarf tail
-  const scarf = addMesh(obj, SHARED_GEO.cube, driver.accent, 0.16, -0.24, -0.58, 0.18, 0.07, 0.72);
+  const scarf = addMesh(obj, SHARED_GEO.cube, driver.accent, 0.18, -0.24, -0.58, 0.16, 0.06, 0.68);
   scarf.rotation.x = 0.14;
 
   const ears: THREE.Mesh[] = [];
   const arms: THREE.Mesh[] = [];
   for (const k of [-1, 1]) {
-    ears.push(addMesh(head, earMesh(id, k), hideMat, k * (id === 0 ? 0.28 : 0.49), id === 0 ? 0.59 : 0.53, -0.09));
-    arms.push(addMesh(obj, SHARED_GEO.piece, driver.livery, k * 0.51, -0.5, 0.11, 0.16, 0.29, 0.16));
+    const earX = id === 0 ? 0.26 : id === 7 ? 0.52 : id === 3 || id === 6 ? 0.54 : 0.46;
+    const earY = id === 0 ? 0.62 : id === 3 || id === 6 ? 0.62 : 0.56;
+    const ear = addMesh(head, earMesh(id, k), hideMat, k * earX, earY, -0.06);
+    if (id === 7) ear.rotation.z = -k * 0.42; // Flared wide fox ears!
+    if (id === 0) ear.rotation.z = -k * 0.12;
+    ears.push(ear);
+    arms.push(addMesh(obj, SHARED_GEO.piece, driver.livery, k * 0.5, -0.5, 0.12, 0.15, 0.29, 0.16));
   }
   obj.userData = { face, head, ears, arms, scarf };
   return obj;
 }
 
-// Upgraded aerodynamic Teslarider Kart Body with UV mapping for Nano Banana 3 livery!
-const STATIONS: [number, number, number, number][] = [
-  [-1.78, 0.54, 0.34, 0.62],
-  [-1.62, 0.88, 0.25, 0.76],
-  [-1.4, 1.0, 0.19, 0.84],
-  [-1.1, 1.04, 0.18, 0.91],
-  [-0.85, 1.01, 0.16, 0.92],
-  [-0.55, 0.96, 0.15, 0.84],
-  [-0.2, 0.9, 0.14, 0.78],
-  [0.2, 0.92, 0.14, 0.8],
-  [0.65, 0.98, 0.15, 0.83],
-  [1.02, 0.99, 0.16, 0.82],
-  [1.3, 0.92, 0.17, 0.74],
-  [1.56, 0.82, 0.19, 0.62],
-  [1.76, 0.62, 0.22, 0.5],
-  [1.92, 0.32, 0.24, 0.42],
+// =========================================================================
+// REQUIREMENT #11: TRUE TESLA CYBERTRUCK / ROADSTER PLAID 3D KART DESIGN!
+// Sharp stainless/metallic angular wedge, full-width razor Cyber LED lightbar,
+// clean 3D metallic "T" emblem crest (zero black rectangle!), panoramic glass,
+// Tesla Aero Turbine rims, and electric-blue plasma thrusters!
+// =========================================================================
+const TESLA_STATIONS: [number, number, number, number][] = [
+  [-1.82, 0.88, 0.3, 0.72], // Crisp flat Cybertruck rear tailgate
+  [-1.56, 1.0, 0.22, 0.84], // Sharp rear haunch
+  [-1.18, 1.06, 0.17, 0.91], // Muscular rear fender
+  [-0.78, 1.02, 0.15, 0.88], // Cockpit shoulder
+  [-0.25, 0.94, 0.14, 0.78], // Low slung waist
+  [0.35, 0.96, 0.14, 0.8], // Front fender peak
+  [0.95, 1.02, 0.16, 0.78], // Front wheel arch
+  [1.42, 0.94, 0.18, 0.64], // Sharp descending Cyber hood!
+  [1.76, 0.84, 0.2, 0.49], // Razor Tesla nose leading edge
+  [1.94, 0.74, 0.23, 0.42], // Wide chisel Cybertruck front bumper!
 ];
 
 let bonnetGeo: THREE.BufferGeometry | null = null;
@@ -337,46 +418,42 @@ let wheelGeo: THREE.BufferGeometry | null = null;
 function ensureKartGeometries() {
   if (bonnetGeo) return;
 
-  // Sculpted wedge body with proper planar UVs for Nano Banana 3 racing livery
+  // Angular faceted Cybertruck / Roadster wedge chassis!
   const cross = [
-    [0, 0], [0.74, 0.01], [0.94, 0.06], [1, 0.24], [1.02, 0.56],
-    [1, 0.76], [0.95, 0.92], [0.85, 0.99], [0.7, 1], [0.5, 0.93], [0.26, 0.92], [0, 0.94],
+    [0, 0], [0.84, 0.01], [0.98, 0.14], [1.02, 0.56],
+    [0.96, 0.88], [0.84, 1.0], [0.46, 0.97], [0, 0.98],
   ];
   const ring = cross.concat(cross.slice(1, -1).reverse().map(([x, h]) => [-x, h]));
   const v: number[] = [];
-  const uv: number[] = [];
   const idx: number[] = [];
   const n = ring.length;
-  for (let j = 0; j < STATIONS.length; j++) {
-    const [z, w, lo, hi] = STATIONS[j];
-    const vv = j / (STATIONS.length - 1);
+  for (let j = 0; j < TESLA_STATIONS.length; j++) {
+    const [z, w, lo, hi] = TESLA_STATIONS[j];
     for (let i = 0; i < n; i++) {
       const [x, h] = ring[i];
       v.push(x * w, lo + h * (hi - lo), z);
-      uv.push(0.5 + x * 0.48, vv);
     }
   }
-  for (let j = 0; j < STATIONS.length - 1; j++) {
+  for (let j = 0; j < TESLA_STATIONS.length - 1; j++) {
     for (let i = 0; i < n; i++) {
       const a = j * n + i;
       const b = j * n + ((i + 1) % n);
       idx.push(a, b, a + n, b, b + n, a + n);
     }
   }
-  const end = (STATIONS.length - 1) * n;
+  const end = (TESLA_STATIONS.length - 1) * n;
   for (let i = 1; i < n - 1; i++) idx.push(0, i + 1, i, end, end + i, end + i + 1);
   bonnetGeo = new THREE.BufferGeometry();
   bonnetGeo.setAttribute('position', new THREE.Float32BufferAttribute(v, 3));
-  bonnetGeo.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
   bonnetGeo.setIndex(idx);
   bonnetGeo.computeVertexNormals();
 
-  // Aerodynamic wrap-around cockpit windshield
+  // Tesla Roadster Frameless Panoramic Curved Windshield
   const gv: number[] = [];
   const gidx: number[] = [];
-  for (let i = 0; i <= 24; i++) {
-    const u = i / 12 - 1;
-    gv.push(u * 0.76, 0.72, 0.88 - 0.44 * u * u, u * 0.69, 1.07 - 0.14 * u * u, 0.62 - 0.36 * u * u);
+  for (let i = 0; i <= 20; i++) {
+    const u = i / 10 - 1;
+    gv.push(u * 0.78, 0.74, 0.96 - 0.34 * u * u, u * 0.7, 1.08 - 0.12 * u * u, 0.56 - 0.28 * u * u);
     const k = i * 2;
     if (i) gidx.push(k - 2, k, k - 1, k, k + 1, k - 1);
   }
@@ -385,80 +462,75 @@ function ensureKartGeometries() {
   glassGeo.setIndex(gidx);
   glassGeo.computeVertexNormals();
 
-  // Upgraded KartRider GT aero kit: front splitter wing, sidepods, rear diffuser, GT rear wing, dual nitro cannons!
-  carDetailGeo = sculpt('teslarider_gt_kit_v2', (o, line) => {
-    // Carbon undertray + side skirts
-    o(CAR_INK, 0, 0.19, 0.04, 1.04, 0.13, 1.78, 0, SHARED_GEO.cube);
-    // Cockpit bucket & rollbar
-    o('#07101b', 0, 0.81, -0.25, 0.82, 0.14, 1.02);
-    o('#182534', 0, 0.99, -0.88, 0.58, 0.42, 0.18);
+  // Clean Tesla Cyber-Plaid Aero Details + 3D Sculpted Metallic "T" Emblem (NO black square!)
+  carDetailGeo = sculpt('tesla_plaid_kit_v3', (o) => {
+    // Matte obsidian battery-pack floorpan + side aero blades
+    o(CAR_INK, 0, 0.16, 0.04, 1.88, 0.12, 3.55, 0, SHARED_GEO.cube);
+    // Matte carbon front aero lip splitter
+    o('#101720', 0, 0.2, 1.92, 1.86, 0.07, 0.34, 0, SHARED_GEO.cube);
+    // Clean minimalist interior cabin tub + sculpted Tesla bucket headrest
+    o('#0a1018', 0, 0.76, -0.22, 0.84, 0.14, 1.04);
+    o('#17212e', 0, 0.96, -0.92, 0.58, 0.44, 0.16, 0, SHARED_GEO.cube, -0.14);
 
-    // F1/KartRider Front Aero Wing Splitter + Endplates
-    o('#111b27', 0, 0.24, 1.88, 2.08, 0.08, 0.36, 0, SHARED_GEO.cube);
-    o('#233447', 0, 0.32, 1.82, 1.65, 0.06, 0.24, 0, SHARED_GEO.cube);
+    // Cybertruck-inspired sharp black geometric wheel arch flares & side skirts
     for (const k of [-1, 1]) {
-      o('#172536', k * 1.04, 0.36, 1.86, 0.07, 0.3, 0.44, 0, SHARED_GEO.cube);
-      // Aerodynamic sculpted sidepods with intake scoops
-      o('#152233', k * 0.98, 0.46, 0.02, 0.26, 0.34, 1.38, 0, SHARED_GEO.cube);
-      o('#080f18', k * 0.99, 0.48, 0.72, 0.2, 0.22, 0.12, 0, SHARED_GEO.cube);
-      // Side mirror & roll cage rails
-      line('#26384d', [[k * 0.72, 0.74, 0.34], [k * 0.74, 0.82, -0.22], [k * 0.65, 0.9, -0.78], [k * 0.46, 1.15, -1.0]], 0.046);
+      o('#0f1620', k * 1.02, 0.44, 0.0, 0.14, 0.28, 1.48, 0, SHARED_GEO.cube);
+      o('#0d141d', k * 0.98, 0.62, 1.06, 0.2, 0.1, 0.82, 0, SHARED_GEO.cube);
+      o('#0d141d', k * 0.98, 0.64, -1.04, 0.2, 0.1, 0.82, 0, SHARED_GEO.cube);
+      // Sleek Tesla Roadster Fastback Buttresses behind cockpit!
+      o('#162230', k * 0.62, 0.96, -1.16, 0.12, 0.26, 0.92, 0, SHARED_GEO.cube, -0.26);
     }
 
-    // GT Dual-Strut High Rear Racing Wing Spoiler!
+    // Active Low-Profile Tesla Plaid Carbon Rear Spoiler (clean, futuristic, NOT clunky!)
     for (const k of [-1, 1]) {
-      o('#1b2a3c', k * 0.56, 1.05, -1.48, 0.07, 0.62, 0.22, 0, SHARED_GEO.cube, -0.18);
-      o('#121e2b', k * 1.06, 1.32, -1.58, 0.06, 0.34, 0.52, 0, SHARED_GEO.cube); // Wing endplates
+      o('#141e2b', k * 0.58, 1.02, -1.62, 0.07, 0.42, 0.18, 0, SHARED_GEO.cube, -0.22);
     }
-    o('#162435', 0, 1.34, -1.58, 2.12, 0.08, 0.42, 0, SHARED_GEO.cube, 0.12); // Main wing airfoil
-    o('#2d435b', 0, 1.44, -1.68, 2.02, 0.05, 0.18, 0, SHARED_GEO.cube, 0.22); // Upper Gurney flap
+    o('#101824', 0, 1.22, -1.72, 1.92, 0.06, 0.32, 0, SHARED_GEO.cube, 0.1);
 
-    // Dual Turbo Nitro Exhaust Cannons (KartRider twin boosters!)
-    for (const k of [-1, 1]) {
-      const m = o('#27374a', k * 0.52, 0.56, -1.78, 0.22, 0.52, 0.22, 0, SHARED_GEO.disk);
-      m.rotation.x = PI / 2;
-      const inner = o('#091320', k * 0.52, 0.56, -1.96, 0.16, 0.22, 0.16, 0, SHARED_GEO.disk);
-      inner.rotation.x = PI / 2;
-    }
+    // Clean 3D Sculpted Metallic "T" Tesla-inspired Emblem right on the front hood!
+    o('#e6f2ff', 0, 0.67, 1.44, 0.34, 0.025, 0.055, 0, SHARED_GEO.cube, 0.24); // Top curved T bar
+    o('#e6f2ff', 0, 0.62, 1.56, 0.075, 0.025, 0.24, 0, SHARED_GEO.cube, 0.24); // Vertical T stem
+    o('#3eefff', 0, 0.68, 1.38, 0.38, 0.018, 0.025, 0, SHARED_GEO.cube, 0.24); // Floating arc above T!
 
-    // Rear racing diffuser fins
-    o('#101924', 0, 0.24, -1.76, 1.25, 0.16, 0.26, 0, SHARED_GEO.cube);
-    for (const dx of [-0.42, -0.14, 0.14, 0.42]) {
-      o('#2b3c4f', dx, 0.24, -1.86, 0.04, 0.18, 0.2, 0, SHARED_GEO.cube);
+    // Rear Plaid Diffuser + Flush Electric Plasma Thruster Vents (pure EV!)
+    o('#0d141d', 0, 0.26, -1.84, 1.52, 0.22, 0.18, 0, SHARED_GEO.cube);
+    for (const dx of [-0.48, -0.16, 0.16, 0.48]) {
+      o('#263547', dx, 0.24, -1.9, 0.04, 0.2, 0.14, 0, SHARED_GEO.cube);
     }
   });
 
-  // Cyber LED Headlight Bar, Side Neon Underglow Strips & Rear Lightbar
-  carLightsGeo = sculpt('teslarider_leds_v2', (o, line) => {
-    // Signature Teslarider Cyber Front Lightbar
-    line('#e8ffff', [[-0.86, 0.68, 1.46], [-0.48, 0.58, 1.76], [0, 0.54, 1.88], [0.48, 0.58, 1.76], [0.86, 0.68, 1.46]], 0.032);
+  // Iconic Tesla Full-Width Razor-Thin Cyber LED Lightbar (Front White + Rear Red + EV Plasma Glow)
+  carLightsGeo = sculpt('tesla_leds_v3', (o, line) => {
+    // Signature Cybertruck / Model Y Juniper Full-Width Razor Front LED Blade!
+    o('#ffffff', 0, 0.47, 1.94, 1.56, 0.045, 0.04, 0, SHARED_GEO.cube);
+    o('#8af4ff', 0, 0.45, 1.95, 1.62, 0.02, 0.03, 0, SHARED_GEO.cube);
+
+    // Signature Full-Width Razor Crimson Rear LED Lightbar!
+    o('#ff2a2a', 0, 0.72, -1.82, 1.68, 0.055, 0.04, 0, SHARED_GEO.cube);
+
+    // Sleek EV Side Underglow Strip & Dual Rectangular Electric Plasma Boost Vents
     for (const k of [-1, 1]) {
-      // Front wing neon accents
-      line('#4df4ff', [[k * 0.96, 0.26, 2.05], [k * 0.35, 0.26, 2.05]], 0.02);
-      // Sidepod neon turbo strips
-      line('#58f8ff', [[k * 1.12, 0.34, -0.62], [k * 1.12, 0.34, 0.65]], 0.022);
-      // Rear spoiler accent neon
-      line('#ffcf4a', [[k * 1.07, 1.34, -1.8], [k * 1.07, 1.34, -1.35]], 0.018);
-      // Nitro cannon glowing core ring
-      o('#3cf5ff', k * 0.52, 0.56, -2.02, 0.14, 0.14, 0.04);
+      line('#45efff', [[k * 1.09, 0.24, -0.68], [k * 1.09, 0.24, 0.68]], 0.018);
+      o('#44f5ff', k * 0.46, 0.46, -1.86, 0.36, 0.11, 0.05, 0, SHARED_GEO.cube); // EV plasma vent!
     }
-    // Full-width cyber red tail lightbar
-    line('#ff4636', [[-0.88, 0.66, -1.62], [-0.45, 0.68, -1.74], [0, 0.69, -1.77], [0.45, 0.68, -1.74], [0.88, 0.66, -1.62]], 0.036);
   });
 
-  // Sporty wide racing slicks with glowing alloy rim ring
+  // Signature Tesla Aero Turbine 5-Blade Wheel Covers + Red Performance Caliper Glow!
   const tyreShape = new THREE.CylinderGeometry(0.365, 0.365, 0.32, 28);
-  wheelGeo = sculpt('racing_rims_v2', (o) => {
+  wheelGeo = sculpt('tesla_aero_wheels_v3', (o) => {
     o(RUBBER, 0, 0, 0, 1, 1, 1, 0, tyreShape).rotation.z = PI / 2;
     for (const k of [-1, 1]) {
-      o('#141f2c', k * 0.16, 0, 0, 0.31, 0.02, 0.31, PI / 2, SHARED_GEO.disk);
-      o('#4ef5ff', k * 0.172, 0, 0, 0.285, 0.014, 0.285, PI / 2, SHARED_GEO.disk); // Glowing neon rim accent!
-      o('#121b26', k * 0.18, 0, 0, 0.25, 0.018, 0.25, PI / 2, SHARED_GEO.disk);
-      o(ALLOY, k * 0.195, 0, 0, 0.08, 0.03, 0.08, PI / 2, SHARED_GEO.disk);
+      o('#171e28', k * 0.16, 0, 0, 0.31, 0.022, 0.31, PI / 2, SHARED_GEO.disk);
+      o('#2b3847', k * 0.172, 0, 0, 0.275, 0.016, 0.275, PI / 2, SHARED_GEO.disk);
+      // Subtle crimson Tesla Performance brake caliper arc inside rim
+      o('#e82438', k * 0.176, 0.06, -0.09, 0.015, 0.14, 0.08, 0, SHARED_GEO.cube);
+      // 5 Swept Dark-Metallic Aero Turbine Blades
       for (let j = 0; j < 5; j++) {
         const a = (j * PI * 2) / 5;
-        o('#c8dff2', k * 0.188, 0.15 * cos(a), 0.15 * sin(a), 0.018, 0.24, 0.036, 0, SHARED_GEO.cube).rotation.x = a;
+        const blade = o('#9bb2c7', k * 0.184, 0.14 * cos(a), 0.14 * sin(a), 0.016, 0.23, 0.055, 0, SHARED_GEO.cube);
+        blade.rotation.x = a + 0.28;
       }
+      o('#dce9f5', k * 0.194, 0, 0, 0.072, 0.026, 0.072, PI / 2, SHARED_GEO.disk);
     }
   });
 }
@@ -466,76 +538,212 @@ function ensureKartGeometries() {
 export interface KartUserData {
   driver: THREE.Group;
   shell: THREE.Group;
-  tyres: { pivot: THREE.Group; wheel: THREE.Mesh; front: boolean; side: number; bit: number; spray?: THREE.Group }[];
-  helm: THREE.Group;
+  tyres: { pivot: THREE.Group; wheel: THREE.Object3D; front: boolean; side: number; bit: number }[];
+  helm: THREE.Object3D;
   nitroFlames: THREE.Mesh[];
   driftFlames: THREE.Mesh[];
-  brakeBar: THREE.Mesh;
+  jumpJets: THREE.Group[];
+  sideJet: THREE.Group;
+  brakeBar: THREE.Object3D;
+}
+
+function applyBlenderAssetsToKart(car: THREE.Group, id: number, chassisSlot: THREE.Group) {
+  if (!blenderChassisProto || !blenderWheelProto) return;
+  ensureKartMaterials();
+  const env = getStudioEnvMap();
+  const data = car.userData as KartUserData | undefined;
+  if (!data) return;
+
+  // Replace fallback chassis with Blender 5.3.0 Tesla Roadster PBR mesh
+  chassisSlot.clear();
+  const chassisClone = blenderChassisProto.clone(true);
+  let yokeNode: THREE.Object3D | null = null;
+  let brakeNode: THREE.Object3D | null = null;
+
+  chassisClone.traverse((child) => {
+    if (child.name === 'Tesla_Yoke_Pivot') {
+      yokeNode = child;
+      child.rotation.order = 'XYZ';
+    }
+    if (child.name === 'Tesla_Brake_Glow') {
+      brakeNode = child;
+      child.visible = false;
+    }
+    if ((child as THREE.Mesh).isMesh) {
+      const mesh = child as THREE.Mesh;
+      const origMat = mesh.material as THREE.Material | undefined;
+      const matName = origMat?.name || '';
+      if (matName.startsWith('TeslaPaint')) {
+        mesh.material = enamelMats![id];
+        mesh.castShadow = true;
+        mesh.receiveShadow = true;
+      } else if (matName.startsWith('TintedGlass')) {
+        mesh.material = glazingMat!;
+        mesh.castShadow = false;
+      } else if (matName.startsWith('BrakeGlow')) {
+        mesh.material = brakeLightMat!;
+        mesh.castShadow = false;
+      } else if (origMat && 'envMap' in origMat) {
+        const std = origMat as THREE.MeshStandardMaterial;
+        if (!std.envMap) {
+          std.envMap = env;
+          std.envMapIntensity = matName.startsWith('ChromeTrim') ? 1.6 : 1.15;
+          std.needsUpdate = true;
+        }
+        mesh.castShadow = !matName.startsWith('Led');
+        mesh.receiveShadow = true;
+      }
+    }
+  });
+  chassisSlot.add(chassisClone);
+
+  if (yokeNode) data.helm = yokeNode;
+  if (brakeNode) data.brakeBar = brakeNode;
+
+  // Seat 3D animal driver snugly inside the sculpted Blender Roadster cockpit
+  data.driver.position.set(0, 1.25, -0.18);
+  data.driver.scale.setScalar(0.86);
+
+  // Upgrade all 4 wheels to Blender 10-spoke Überturbine wheels + Red Calipers
+  for (const w of data.tyres) {
+    w.pivot.clear();
+    w.pivot.position.x = w.side * 0.99;
+    const wheelClone = blenderWheelProto.clone(true);
+    wheelClone.traverse((child) => {
+      if ((child as THREE.Mesh).isMesh) {
+        const mesh = child as THREE.Mesh;
+        const std = mesh.material as THREE.MeshStandardMaterial | undefined;
+        if (std && 'envMap' in std && !std.envMap) {
+          std.envMap = env;
+          std.envMapIntensity = 1.25;
+          std.needsUpdate = true;
+        }
+        mesh.castShadow = true;
+        mesh.receiveShadow = true;
+      }
+    });
+    w.pivot.add(wheelClone);
+    w.wheel = wheelClone;
+  }
+}
+
+function startLoadingBlenderKartAssets() {
+  if (blenderLoadStarted || typeof window === 'undefined') return;
+  blenderLoadStarted = true;
+  const loader = new GLTFLoader();
+  Promise.all([
+    loader.loadAsync('/assets/kart/teslarider-chassis.glb'),
+    loader.loadAsync('/assets/kart/teslarider-wheel.glb'),
+  ])
+    .then(([chassisGltf, wheelGltf]) => {
+      blenderChassisProto = chassisGltf.scene;
+      blenderWheelProto = wheelGltf.scene;
+      for (const entry of pendingBlenderKarts) {
+        if (entry.car.parent) {
+          applyBlenderAssetsToKart(entry.car, entry.id, entry.chassisSlot);
+        }
+      }
+      pendingBlenderKarts.clear();
+    })
+    .catch((err) => {
+      console.warn('Blender GLB kart load failed, keeping procedural fallback:', err);
+      pendingBlenderKarts.clear();
+    });
 }
 
 export function buildTeslariderKart(id: number, root: THREE.Object3D): THREE.Group {
   ensureKartMaterials();
   ensureKartGeometries();
+  startLoadingBlenderKartAssets();
 
   const car = addGroup(root);
   const shell = addGroup(car);
+  const chassisSlot = addGroup(shell);
   const tyres: KartUserData['tyres'] = [];
   const nitroFlames: THREE.Mesh[] = [];
   const driftFlames: THREE.Mesh[] = [];
+  const jumpJets: THREE.Group[] = [];
 
-  addMesh(shell, bonnetGeo!, enamelMats![id]);
-  addMesh(shell, carDetailGeo!, shellTrimMat);
-  addMesh(shell, carLightsGeo!, ledsMat);
-  addMesh(shell, glassGeo!, glazingMat!);
+  // Instant procedural fallback (swapped seamlessly to Blender PBR GLB as soon as ready)
+  addMesh(chassisSlot, bonnetGeo!, enamelMats![id]);
+  addMesh(chassisSlot, carDetailGeo!, shellTrimMat);
+  addMesh(chassisSlot, carLightsGeo!, ledsMat);
+  addMesh(chassisSlot, glassGeo!, glazingMat!);
 
-  // Hood Nano Banana 3 Emblem Plaque
-  const badge = addMesh(shell, SHARED_GEO.plane, emblemMat!, 0, 0.69, 1.38, 0.42, 0.42, 1);
-  badge.rotation.x = -Math.PI / 2 + 0.22;
-
-  // Dynamic Rear Brake Light Glow Bar
-  const brakeBar = addMesh(shell, SHARED_GEO.cube, brakeLightMat!, 0, 0.72, -1.78, 1.32, 0.08, 0.06);
+  const brakeBar: THREE.Object3D = addMesh(chassisSlot, SHARED_GEO.cube, brakeLightMat!, 0, 0.72, -1.85, 1.72, 0.1, 0.05);
   brakeBar.visible = false;
 
-  // Upgraded 3D Animal Driver
+  // Distinct 3D Animal Driver
   const driver = buildDriver(id, shell);
-  driver.position.set(0, 1.38, -0.26);
+  driver.position.set(0, 1.38, -0.22);
   driver.scale.setScalar(0.88);
 
-  // Sporty F1 / Kart Steering Wheel (clearly visible in 1st-Person Cockpit View!)
-  const helm = addGroup(shell, 0, 1.03, 0.38);
-  helm.rotation.x = -0.36;
-  addMesh(helm, SHARED_GEO.torusThin, '#121d28');
-  addMesh(helm, SHARED_GEO.cube, '#4df4ff', 0, 0.26, 0.02, 0.1, 0.05, 0.05); // Top center marker!
-  addMesh(helm, SHARED_GEO.cube, '#364b61', 0, 0, 0, 0.54, 0.075, 0.045);
-  addMesh(helm, SHARED_GEO.cube, '#122638', 0, 0.02, 0.03, 0.22, 0.12, 0.04); // Mini digital dash on wheel
+  // Fallback Tesla Yoke Steering Wheel (replaced by Blender Tesla_Yoke_Pivot once GLB mounts)
+  const helm: THREE.Object3D = addGroup(chassisSlot, 0, 1.03, 0.42);
+  helm.rotation.x = -0.34;
+  addMesh(helm, SHARED_GEO.cube, '#121b26', 0, -0.18, 0, 0.56, 0.065, 0.05);
+  addMesh(helm, SHARED_GEO.cube, '#121b26', -0.27, 0.02, 0, 0.07, 0.36, 0.055);
+  addMesh(helm, SHARED_GEO.cube, '#121b26', 0.27, 0.02, 0, 0.07, 0.36, 0.055);
+  addMesh(helm, SHARED_GEO.cube, '#364b61', 0, -0.02, 0, 0.5, 0.075, 0.045);
+  addMesh(helm, SHARED_GEO.cube, '#0b1826', 0, 0.04, 0.03, 0.24, 0.14, 0.04);
+  addMesh(helm, SHARED_GEO.cube, '#4df4ff', 0, 0.04, 0.055, 0.2, 0.09, 0.01);
 
-  // 4 Wide Racing Wheels
   for (const k of [-1, 1]) {
     for (const z of [-1.04, 1.08]) {
-      const pivot = addGroup(car, k * 0.96, 0.365, z);
-      const wheel = addMesh(pivot, wheelGeo!, shellTrimMat);
+      const pivot = addGroup(car, k * 0.99, 0.365, z);
+      const wheel: THREE.Object3D = addMesh(pivot, wheelGeo!, shellTrimMat);
       tyres.push({ pivot, wheel, front: z > 0, side: k, bit: 1 << tyres.length });
     }
-    // Dual Turbo Blue Nitro Exhaust Jet Cones (visible on boost!)
-    const flame = addMesh(shell, SHARED_GEO.plane, nitroFlameMat!, k * 0.52, 0.56, -2.95, 0.42, 2.25, 1);
+    // Electric-Blue Plasma Boost Plumes (aligned with Blender rear EV plasma thruster vents!)
+    const flame = addMesh(shell, SHARED_GEO.plane, nitroFlameMat!, k * 0.44, 0.47, -2.92, 0.44, 2.25, 1);
     flame.rotation.x = PI / 2;
     flame.visible = false;
     nitroFlames.push(flame);
 
-    const flameV = addMesh(shell, SHARED_GEO.plane, nitroFlameMat!, k * 0.52, 0.56, -2.95, 0.42, 2.25, 1);
+    const flameV = addMesh(shell, SHARED_GEO.plane, nitroFlameMat!, k * 0.44, 0.47, -2.92, 0.44, 2.25, 1);
     flameV.rotation.x = PI / 2;
     flameV.rotation.y = PI / 2;
     flameV.visible = false;
     nitroFlames.push(flameV);
 
-    // Drift Orange-Gold Mini-Boost Jet Flames
-    const dfl = addMesh(shell, SHARED_GEO.plane, driftFlameMat!, k * 0.52, 0.56, -2.6, 0.34, 1.45, 1);
+    const dfl = addMesh(shell, SHARED_GEO.plane, driftFlameMat!, k * 0.44, 0.47, -2.55, 0.36, 1.45, 1);
     dfl.rotation.x = PI / 2;
     dfl.visible = false;
     driftFlames.push(dfl);
   }
 
-  car.userData = { driver, shell, tyres, helm, nitroFlames, driftFlames, brakeBar } satisfies KartUserData;
+  // SpaceX Roadster 4 Underbody Vertical Cold-Gas Thruster Jets (front-L/R, rear-L/R)!
+  for (const k of [-1, 1]) {
+    for (const z of [-0.94, 0.96]) {
+      const jetGroup = addGroup(shell, k * 0.68, 0.14, z);
+      const p1 = addMesh(jetGroup, SHARED_GEO.plane, thrusterJetMat!, 0, -0.95, 0, 0.46, 1.9, 1);
+      const p2 = addMesh(jetGroup, SHARED_GEO.plane, thrusterJetMat!, 0, -0.95, 0, 0.46, 1.9, 1);
+      p2.rotation.y = PI / 2;
+      void p1;
+      jetGroup.visible = false;
+      jumpJets.push(jetGroup);
+    }
+  }
+
+  // SpaceX Side Horizontal Attitude-Control Cold-Gas Jet Plume!
+  const sideJet = addGroup(shell, -1.04, 0.42, 0.2);
+  const sj1 = addMesh(sideJet, SHARED_GEO.plane, sideGasJetMat!, -1.65, 0, 0, 3.3, 0.72, 1);
+  const sj2 = addMesh(sideJet, SHARED_GEO.plane, sideGasJetMat!, -1.65, 0, 0, 3.3, 0.72, 1);
+  sj2.rotation.x = PI / 2;
+  void sj1;
+  sideJet.visible = false;
+
+  car.userData = { driver, shell, tyres, helm, nitroFlames, driftFlames, jumpJets, sideJet, brakeBar } satisfies KartUserData;
+
+  if (blenderChassisProto && blenderWheelProto) {
+    applyBlenderAssetsToKart(car, id, chassisSlot);
+  } else {
+    // Prune any detached karts before registering
+    for (const entry of pendingBlenderKarts) {
+      if (!entry.car.parent) pendingBlenderKarts.delete(entry);
+    }
+    pendingBlenderKarts.add({ car, id, chassisSlot });
+  }
   return car;
 }
 
@@ -576,7 +784,7 @@ export function animateKart(
   reduceMotion: boolean,
 ): string {
   const data = a.obj.userData as KartUserData;
-  const { driver, shell, tyres, helm, nitroFlames, driftFlames, brakeBar } = data;
+  const { driver, shell, tyres, helm, nitroFlames, driftFlames, jumpJets, sideJet, brakeBar } = data;
   const dData = driver.userData as {
     face: THREE.Mesh;
     head: THREE.Group;
@@ -594,17 +802,16 @@ export function animateKart(
   dData.head.rotation.z = stunned ? 0.32 * sin(t * 21) : 0.055 * sin(t * 4 + a.seed);
   dData.head.rotation.x = sad ? 0.14 : stunned ? -0.14 : 0.04 * cos(stride * 0.5);
   dData.head.rotation.y = 0.08 * sin(t * 2 + a.seed);
-  dData.face.geometry = faceGeo(mood, blink);
+  if (dData.face.visible) dData.face.geometry = faceGeo(mood, blink);
 
-  // Scarf flutters faster with kart speed!
-  const speedRatio = clamp(Math.abs(a.v) / 18, 0.15, 1.5);
-  dData.scarf.rotation.y = 0.24 * sin(t * (6 + speedRatio * 14) + a.seed);
+  const speedRatio = clamp(Math.abs(a.v) / 18, 0.12, 1.5);
+  dData.scarf.rotation.y = 0.24 * sin(t * (5 + speedRatio * 14) + a.seed);
   dData.scarf.rotation.x = 0.1 + 0.14 * speedRatio + 0.08 * cos(t * 15 + a.seed);
 
   for (let j = 0; j < 2; j++) {
     const k = j * 2 - 1;
-    const bend = stunned ? 0 : sin(stride) * k;
-    dData.ears[j].rotation.z = -k * ((a.id === 0 ? 0.16 : 0.43) + (sad ? 0.66 : 0) + 0.09 * cos(stride));
+    const baseZ = a.id === 0 ? 0.12 : a.id === 7 ? 0.42 : 0.22;
+    dData.ears[j].rotation.z = -k * (baseZ + (sad ? 0.35 : 0) + 0.08 * cos(stride));
   }
 
   const steer = ready ? 0 : clamp(a.vx * 0.055 + trackTurn(course, a.s) * 0.34, -0.55, 0.55);
@@ -630,8 +837,8 @@ export function animateKart(
   }
 
   const m = reduceMotion ? 0 : 1;
-  shell.position.y = m * (ready ? 0.01 * sin(t * 3 + a.id) : 0.014 * sin(a.s * 4.8) + 0.042 * a.hit * cos(t * 32));
-  shell.rotation.x = m * (a.boost > 0 || a.miniBoost > 0 ? -0.052 : a.drag > 0 || a.reverse > 0 ? 0.046 : 0);
+  shell.position.y = m * (ready ? 0.01 * sin(t * 3 + a.id) : 0.012 * sin(a.s * 4.8) + 0.042 * a.hit * cos(t * 32));
+  shell.rotation.x = m * (a.boost > 0 || a.miniBoost > 0 ? -0.052 : a.drag > 0 || a.reverse > 0 || a.coastDecel ? 0.048 : 0);
   shell.rotation.z = m * (-a.steerVisual * 0.12 + (mood === 'stun' ? 0.065 * sin(t * 32) : 0));
 
   if (a.flat) {
@@ -641,24 +848,43 @@ export function animateKart(
     driver.rotation.z -= a.flatSide * 0.14;
   }
 
-  // Turbo & Drift flames pulse dynamically
   const boosting = !ready && !a.done && a.boost > 0;
   const miniBoosting = !ready && !a.done && !boosting && a.miniBoost > 0;
   const pulse = 0.88 + 0.24 * sin(t * 48 + a.seed);
   for (const f of nitroFlames) {
     f.visible = boosting;
-    if (boosting) f.scale.set(0.42 * pulse, 2.35 * pulse, 1);
+    if (boosting) f.scale.set(0.44 * pulse, 2.35 * pulse, 1);
   }
   for (const f of driftFlames) {
     f.visible = miniBoosting;
     if (miniBoosting) f.scale.set(0.36 * pulse, 1.55 * pulse, 1);
   }
-  brakeBar.visible = !ready && (a.drag > 0 || a.reverse > 0 || a.wallGrind > 0 || a.flat > 0);
 
-  // Locate kart in world coordinates (with 80% scale!)
+  // SpaceX Cold-Gas Vertical Thrusters + Side Attitude Jet when airborne!
+  const airborne = !ready && (a.y > 0.08 || !!a.roll);
+  const thrustPower = airborne ? clamp(0.65 + (a.vy > 0 ? 0.55 : 0.15) + a.y * 0.28, 0.55, 1.75) : 0;
+  for (let j = 0; j < jumpJets.length; j++) {
+    const jet = jumpJets[j];
+    jet.visible = airborne;
+    if (airborne) {
+      const flicker = 0.86 + 0.28 * sin(t * 62 + a.seed + j * 1.7);
+      jet.scale.set(0.85 + 0.25 * flicker, thrustPower * flicker, 0.85 + 0.25 * flicker);
+    }
+  }
+  sideJet.visible = airborne;
+  if (airborne) {
+    const sFlicker = 0.8 + 0.35 * sin(t * 48 + a.seed);
+    const sDir = a.vx >= 0 ? -1 : 1;
+    sideJet.position.x = sDir * 1.04;
+    sideJet.scale.set(sDir * sFlicker, 0.75 + 0.25 * sFlicker, 0.85);
+  }
+
+  // Brake light glows brightly during post-finish braking deceleration too!
+  brakeBar.visible = !ready && (a.coastDecel || a.drag > 0 || a.reverse > 0 || a.wallGrind > 0 || a.flat > 0);
+
   a.obj.scale.setScalar(size);
   trackPoint(course, a.x, a.s, a.y + 0.016, a.obj.position);
-  const heading = ready ? 0 : computeCarHeading(course, a);
+  const heading = ready ? trackYaw(course, a.s) : computeCarHeading(course, a);
   a.obj.rotation.order = 'YXZ';
   a.obj.rotation.set(-Math.atan(trackSlope(course, a.s)), heading, Math.atan(trackBank(course, a.s)));
 
@@ -667,13 +893,11 @@ export function animateKart(
     a.obj.rotation.y += 2 * PI * smooth(a.spinProgress);
     a.obj.rotation.z += 0.26 * sin(2 * PI * a.spinProgress);
   }
-  // KartRider Spin-out (banana / bumper hit)
   if (a.spinOut > 0 && !reduceMotion) {
     a.obj.rotation.y += a.spinDir * a.spinOut * 11.5;
     a.obj.rotation.z += a.spinDir * 0.14 * sin(a.spinOut * 14);
   }
-  // KartRider Corner Drift slip angle!
-  if (a.drifting !== 0 && !reduceMotion && !a.roll && a.spinOut <= 0) {
+  if (a.drifting !== 0 && !reduceMotion && !a.roll && a.spinOut <= 0 && !a.done) {
     a.obj.rotation.y += a.drifting * 0.24 * clamp(a.driftCharge + 0.35, 0, 1);
     a.obj.rotation.z -= a.drifting * 0.08;
   }
@@ -695,7 +919,7 @@ export function animateKart(
 }
 
 export function computeCarHeading(course: CourseConfig, a: RacerState): number {
-  const vx = a.vx + trackTurn(course, a.s) * a.v;
   const vz = Math.abs(a.v) < 0.25 ? 0.25 : a.reverse ? Math.abs(a.v) : a.v;
-  return Math.atan2(vx, Math.max(2.6, vz));
+  const localYaw = Math.atan2(a.vx, Math.max(2.8, vz));
+  return trackYaw(course, a.s) + localYaw;
 }
