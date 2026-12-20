@@ -1,0 +1,1360 @@
+import * as THREE from 'three';
+import type {
+  CameraViewMode,
+  HudSnapshot,
+  MusicStyle,
+  ObstacleEntity,
+  PadEntity,
+  PickMode,
+  RacePhase,
+  RacerState,
+  RankRowSnapshot,
+  SkillLevel,
+  ThirdSubAngle,
+} from '@/types/game';
+import {
+  COURSES,
+  DRIVERS,
+  LENGTH,
+  bodySize,
+  clamp,
+  dividerX,
+  trackBank,
+  trackCx,
+  trackHeight,
+  trackMedian,
+  trackPoint,
+  trackWidth,
+} from './tracks';
+import { SHARED_GEO, addMesh, getMaterial, makeCanvasTexture } from './geometry';
+import { animateKart, buildTeslariderKart, moodLabel, moodOf } from './kartBuilder';
+import { buildCourseTrack } from './trackBuilder';
+import {
+  type PhysicsContext,
+  flatLabel,
+  reverseLabel,
+  stepPhysics,
+  trapX,
+  wheelAngle,
+} from './physics';
+import {
+  type CameraDirectorState,
+  createCameraState,
+  directCameraFrame,
+  getActiveCameraLabel,
+  resetCameraState,
+} from './cameraDirector';
+import { ParticleSystem } from './particles';
+import { AudioEngine } from './audioEngine';
+import { RaceRecorder } from './recorder';
+
+const { sin, cos, PI } = Math;
+
+interface ConfettiPiece {
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  c: string;
+  r: number;
+  rot: number;
+  vrot: number;
+}
+
+export function parseRosterInput(raw: string): { names: string[]; labels: string[]; error?: string } {
+  const names: string[] = [];
+  const tokens = raw
+    .split(/[,，\n\t]+/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+  for (const word of tokens) {
+    const m = word.match(/^([^*]+?)(?:\s*\*(\d+))?$/);
+    if (!m || Number(m[2]) === 0) {
+      return { names: [], labels: [], error: '반복은 지민*2처럼 입력해 주세요.' };
+    }
+    const n = Number(m[2] || 1);
+    if (n + names.length > 32) {
+      return { names: [], labels: [], error: '최대 32명까지 참가할 수 있어요.' };
+    }
+    for (let j = 0; j < n; j++) names.push(m[1].trim());
+  }
+  if (!names.length) return { names: [], labels: [], error: '참가 명단을 입력해 주세요.' };
+  const seen = new Map<string, number>();
+  const reserved = new Set(names);
+  const labels = names.map((n) => {
+    seen.set(n, (seen.get(n) || 0) + 1);
+    if (names.indexOf(n) === names.lastIndexOf(n)) return n;
+    while (reserved.has(`${n} #${seen.get(n)}`)) seen.set(n, (seen.get(n) || 0) + 1);
+    const label = `${n} #${seen.get(n)}`;
+    reserved.add(label);
+    return label;
+  });
+  return { names, labels };
+}
+
+export function formatClock(t: number): string {
+  return `${String(Math.floor(t / 60)).padStart(2, '0')}:${(t % 60).toFixed(2).padStart(5, '0')}`;
+}
+
+function shuffleArr<T>(arr: T[]): T[] {
+  for (let j = arr.length - 1; j > 0; j--) {
+    const i = Math.floor(Math.random() * (j + 1));
+    [arr[i], arr[j]] = [arr[j], arr[i]];
+  }
+  return arr;
+}
+
+export class RaceEngine {
+  private worldCanvas: HTMLCanvasElement;
+  private labelsCanvas: HTMLCanvasElement;
+  private fxCanvas: HTMLCanvasElement;
+  private mapCanvas: HTMLCanvasElement | null = null;
+  private labelsCtx: CanvasRenderingContext2D;
+  private fxCtx: CanvasRenderingContext2D;
+
+  private renderer: THREE.WebGLRenderer;
+  private scene = new THREE.Scene();
+  private camera = new THREE.PerspectiveCamera(48, 1, 0.1, 280);
+  private trackGroup = new THREE.Group();
+  private actorsGroup = new THREE.Group();
+  private ownedResources: { dispose: () => void }[] = [];
+
+  // Garage Exhibit Scene
+  private garageScene = new THREE.Scene();
+  private garageCamera = new THREE.PerspectiveCamera(38, 1, 0.1, 60);
+  private garageRoot = new THREE.Group();
+  private garageOpen = false;
+  private garageIndex = 0;
+  private garageYaw = 0.65;
+  private garagePitch = 0.24;
+
+  private particles: ParticleSystem;
+  public audio = new AudioEngine();
+  public recorder: RaceRecorder;
+  private tv: CameraDirectorState = createCameraState();
+
+  private courseIndex = 0;
+  private skillLevel: SkillLevel = 2;
+  private speedMul = 1;
+  private slowMoEnabled = true;
+  private pickMode: PickMode = 'first';
+  private pickQuantity = 1;
+
+  private phase: RacePhase = 'ready';
+  private previousPhase: RacePhase = 'running';
+  private currentLabels: string[] = [];
+  private racers: RacerState[] = [];
+  private order: RacerState[] = [];
+  private finishers: RacerState[] = [];
+  private prizeList: RacerState[] = [];
+  private obstacles: ObstacleEntity[] = [];
+  private pads: PadEntity[] = [];
+  private gateGroup: THREE.Group = new THREE.Group();
+  private shieldOwner: RacerState | null = null;
+
+  private watch: RacerState | null = null;
+  private spot: number | null = null;
+  private reactTo: RacerState | null = null;
+  private reactUntil = 0;
+
+  private raceTime = 0;
+  private realTime = 0;
+  private countdown = 0;
+  private lastCountBeep = 4;
+  private acc = 0;
+  private slowRate = 1;
+  private highlight = 0;
+  private lastHighlight = -9;
+  private photoUntil = 0;
+  private nextDuel = 0;
+  private celebrate = 0;
+  private zoom = 0;
+  private stormAt = 5;
+  private stormCount = 0;
+  private stormWarned = false;
+
+  private reportText = '';
+  private reportMode: 'normal' | 'attack' | 'alarm' | 'electric' = 'normal';
+  private reportEnd = 0;
+  private reportPriority = 0;
+  private cueText = '';
+  private cueNote = false;
+  private toastText = '';
+  private toastUntil = 0;
+  private impactEnd = 0;
+  private impactKind: '' | 'hit' | 'storm' | 'boost' = '';
+  private eventName = '';
+
+  private confettiPieces: ConfettiPiece[] = [];
+  private shadowMat: THREE.MeshBasicMaterial;
+  private fieldGeo = new THREE.SphereGeometry(1.55, 22, 16);
+  private fieldMat = new THREE.MeshBasicMaterial({ color: '#58ffe8', transparent: true, opacity: 0.26, wireframe: true });
+  private haloMat = new THREE.MeshBasicMaterial({ color: '#ffdf46', transparent: true, opacity: 0.7, side: THREE.DoubleSide });
+
+  private rafId = 0;
+  private lastFrameMs = 0;
+  private lastHudPushMs = 0;
+  private widthPx = 1280;
+  private heightPx = 720;
+  private reduceMotion = false;
+  private disposed = false;
+
+  private onHudUpdate: (snap: HudSnapshot) => void;
+
+  constructor(
+    worldCanvas: HTMLCanvasElement,
+    labelsCanvas: HTMLCanvasElement,
+    fxCanvas: HTMLCanvasElement,
+    onHudUpdate: (snap: HudSnapshot) => void,
+  ) {
+    this.worldCanvas = worldCanvas;
+    this.labelsCanvas = labelsCanvas;
+    this.fxCanvas = fxCanvas;
+    this.labelsCtx = labelsCanvas.getContext('2d')!;
+    this.fxCtx = fxCanvas.getContext('2d')!;
+    this.onHudUpdate = onHudUpdate;
+    this.reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+    this.renderer = new THREE.WebGLRenderer({
+      canvas: worldCanvas,
+      antialias: true,
+      alpha: false,
+      powerPreference: 'high-performance',
+      preserveDrawingBuffer: true,
+    });
+
+    // Main Scene Lighting
+    const amb = new THREE.HemisphereLight(0xfff5e6, 0x748aa8, 1.65);
+    const sun = new THREE.DirectionalLight(0xfff5e0, 2.25);
+    const rim = new THREE.DirectionalLight(0xa3dcff, 1.45);
+    sun.position.set(-8, 14, 9);
+    rim.position.set(6, 7, -10);
+    this.scene.add(amb, sun, rim, this.trackGroup, this.actorsGroup);
+
+    // Garage Scene Setup
+    this.garageScene.background = new THREE.Color('#071122');
+    const gAmb = new THREE.HemisphereLight(0xffffff, 0x263f63, 1.8);
+    const gKey = new THREE.DirectionalLight(0xfff7e6, 2.3);
+    gKey.position.set(5, 8, 6);
+    const gRim = new THREE.DirectionalLight(0x4bf5ff, 1.9);
+    gRim.position.set(-6, 5, -5);
+    const floor = new THREE.Mesh(
+      new THREE.CylinderGeometry(4.2, 4.4, 0.28, 48),
+      new THREE.MeshStandardMaterial({ color: '#102033', roughness: 0.35, metalness: 0.55 }),
+    );
+    floor.position.y = -0.15;
+    const floorRing = new THREE.Mesh(
+      new THREE.RingGeometry(3.85, 4.15, 48),
+      new THREE.MeshBasicMaterial({ color: '#4cf4ff', side: THREE.DoubleSide }),
+    );
+    floorRing.rotation.x = -PI / 2;
+    floorRing.position.y = 0.01;
+    this.garageScene.add(gAmb, gKey, gRim, floor, floorRing, this.garageRoot);
+    this.rebuildGarageCar();
+
+    this.particles = new ParticleSystem(this.scene);
+    this.recorder = new RaceRecorder(() => this.pushHud(true));
+
+    const shadeTex = makeCanvasTexture(64, 64, (c, w, h) => {
+      const g = c.createRadialGradient(w / 2, h / 2, 4, w / 2, h / 2, w / 2);
+      g.addColorStop(0, 'rgba(0,0,0,0.58)');
+      g.addColorStop(1, 'rgba(0,0,0,0)');
+      c.fillStyle = g;
+      c.fillRect(0, 0, w, h);
+    });
+    this.shadowMat = new THREE.MeshBasicMaterial({ map: shadeTex, transparent: true, depthWrite: false });
+
+    this.resize();
+    this.rebuildCourse();
+
+    window.addEventListener('resize', this.handleResize);
+    document.addEventListener('visibilitychange', this.handleVisibility);
+
+    this.lastFrameMs = performance.now();
+    this.loop(this.lastFrameMs);
+  }
+
+  public setMapCanvas(canvas: HTMLCanvasElement | null) {
+    this.mapCanvas = canvas;
+    if (canvas) this.drawMinimap();
+  }
+
+  public dispose() {
+    this.disposed = true;
+    cancelAnimationFrame(this.rafId);
+    window.removeEventListener('resize', this.handleResize);
+    document.removeEventListener('visibilitychange', this.handleVisibility);
+    this.audio.stopRaceMusic();
+    this.audio.stopFinishClip();
+    for (const r of this.ownedResources) r.dispose();
+    this.renderer.dispose();
+  }
+
+  private handleResize = () => this.resize();
+
+  private handleVisibility = () => {
+    if (document.hidden && (this.phase === 'running' || this.phase === 'count')) {
+      this.pauseToggle();
+    }
+  };
+
+  public resize() {
+    const dpr = Math.min(2.2, window.devicePixelRatio || 1);
+    this.widthPx = window.innerWidth;
+    this.heightPx = window.innerHeight;
+    this.renderer.setPixelRatio(dpr);
+    this.renderer.setSize(this.widthPx, this.heightPx, false);
+    this.camera.aspect = this.widthPx / Math.max(1, this.heightPx);
+    this.camera.updateProjectionMatrix();
+    this.garageCamera.aspect = this.camera.aspect;
+    this.garageCamera.updateProjectionMatrix();
+
+    for (const c of [this.labelsCanvas, this.fxCanvas]) {
+      c.width = Math.round(this.widthPx * dpr);
+      c.height = Math.round(this.heightPx * dpr);
+      const ctx = c.getContext('2d')!;
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    }
+  }
+
+  // =========================================================================
+  // PUBLIC CONTROLS FOR REACT UI
+  // =========================================================================
+  public setCourse(idx: number) {
+    this.courseIndex = ((idx % COURSES.length) + COURSES.length) % COURSES.length;
+    this.audio.courseToneOffset = COURSES[this.courseIndex].toneOffset;
+    this.spot = null;
+    this.watch = null;
+    this.rebuildCourse();
+    if (this.currentLabels.length) this.prepareRacers(this.currentLabels, false);
+    this.pushHud(true);
+  }
+
+  public setRoster(labels: string[]) {
+    this.currentLabels = labels;
+    if (this.phase === 'ready') {
+      this.prepareRacers(labels, false);
+      this.pushHud(true);
+    }
+  }
+
+  public setSkillLevel(lvl: SkillLevel) {
+    this.skillLevel = lvl;
+    this.gateGroup.visible = !!lvl && !this.shieldOwner;
+    for (const o of this.obstacles) {
+      if (o.plate || o.kind === 'T') o.obj.visible = !!lvl;
+    }
+    for (const pad of this.pads) pad.obj.visible = !!lvl;
+    this.pushHud(true);
+  }
+
+  public setSpeedMultiplier(v: number) {
+    this.speedMul = v;
+  }
+
+  public setSlowMo(on: boolean) {
+    this.slowMoEnabled = on;
+  }
+
+  public setPickConfig(mode: PickMode, qty: number) {
+    this.pickMode = mode;
+    this.pickQuantity = qty;
+  }
+
+  // User Requirement #4: Real-time 3-mode camera switch (mixed / third / first)
+  public setViewMode(mode: CameraViewMode) {
+    this.tv.viewMode = mode;
+    this.tv.initial = false;
+    this.tv.until = 0;
+    this.showToast(
+      mode === 'mixed'
+        ? '🎥 1·3인칭 혼합 관람 (자동 중계)'
+        : mode === 'third'
+          ? '🏎️ 3인칭 관람 모드'
+          : '👁️ 1인칭 운전석 콕핏 모드',
+    );
+    this.pushHud(true);
+  }
+
+  public cycleThirdSubAngle() {
+    const seq: ThirdSubAngle[] = ['chase', 'front', 'drone'];
+    const next = seq[(seq.indexOf(this.tv.thirdSubAngle) + 1) % seq.length];
+    this.tv.thirdSubAngle = next;
+    if (this.tv.viewMode !== 'third') this.tv.viewMode = 'third';
+    this.tv.initial = false;
+    this.pushHud(true);
+  }
+
+  public watchRacer(index: number) {
+    const r = this.racers.find((x) => x.i === index) || null;
+    this.watch = r;
+    this.spot = null;
+    if (r) this.showToast(`${r.name} 차량 추적 중`);
+    this.pushHud(true);
+  }
+
+  public jumpToStation(s: number) {
+    this.spot = clamp(s, 0, LENGTH);
+    this.tv.focus = this.spot;
+    this.watch = null;
+    this.pushHud(true);
+  }
+
+  public resumeAutoFollow() {
+    this.watch = null;
+    this.spot = null;
+    this.tv.initial = false;
+    this.pushHud(true);
+  }
+
+  public startRace(labels?: string[]) {
+    if (labels && labels.length) this.currentLabels = labels;
+    if (!this.currentLabels.length) return;
+    this.audio.unlock();
+    this.audio.stopFinishClip();
+    this.prepareRacers(this.currentLabels, true);
+    this.phase = 'count';
+    this.countdown = 3.0;
+    this.lastCountBeep = 4;
+    this.cueText = '3';
+    this.cueNote = false;
+    this.confettiPieces = [];
+    this.pushHud(true);
+  }
+
+  public restartRace() {
+    this.startRace();
+  }
+
+  public pauseToggle() {
+    if (this.phase === 'running' || this.phase === 'count') {
+      this.previousPhase = this.phase;
+      this.phase = 'paused';
+      this.audio.stopRaceMusic();
+    } else if (this.phase === 'paused') {
+      this.phase = this.previousPhase;
+      if (this.phase === 'running') this.audio.startRaceMusic();
+    }
+    this.pushHud(true);
+  }
+
+  public stopToSetup() {
+    this.phase = 'ready';
+    this.audio.stopRaceMusic();
+    this.audio.stopFinishClip();
+    this.confettiPieces = [];
+    this.cueText = '';
+    this.prepareRacers(this.currentLabels, false);
+    this.pushHud(true);
+  }
+
+  public toggleGarage(open: boolean, idx?: number) {
+    this.garageOpen = open;
+    if (typeof idx === 'number') {
+      this.garageIndex = ((idx % DRIVERS.length) + DRIVERS.length) % DRIVERS.length;
+      this.rebuildGarageCar();
+    }
+  }
+
+  public stepGarageCar(dir: number): number {
+    this.garageIndex = (this.garageIndex + dir + DRIVERS.length) % DRIVERS.length;
+    this.rebuildGarageCar();
+    return this.garageIndex;
+  }
+
+  public rotateGarage(dx: number, dy: number) {
+    this.garageYaw += dx * 0.011;
+    this.garagePitch = clamp(this.garagePitch + dy * 0.008, 0.08, 0.72);
+  }
+
+  private rebuildGarageCar() {
+    this.garageRoot.clear();
+    const car = buildTeslariderKart(this.garageIndex, this.garageRoot);
+    car.scale.setScalar(1.05);
+  }
+
+  public setAudioConfig(patch: Partial<{ enabled: boolean; musicStyle: MusicStyle; musicVol: number; fxVol: number; recordSound: boolean }>) {
+    Object.assign(this.audio.config, patch);
+    this.audio.applyLevels();
+    if (patch.musicStyle && this.phase === 'running') {
+      this.audio.startRaceMusic();
+    }
+    this.pushHud(true);
+  }
+
+  public toggleSound() {
+    this.audio.config.enabled = !this.audio.config.enabled;
+    this.audio.applyLevels();
+    this.pushHud(true);
+  }
+
+  public previewAudio() {
+    this.audio.playPreview();
+  }
+
+  public toggleRecording(startRaceIfReady = true) {
+    if (this.recorder.state.active) {
+      this.recorder.stop();
+      return;
+    }
+    const audioStream = this.audio.getRecordAudioStream();
+    const ok = this.recorder.start(audioStream);
+    if (ok && startRaceIfReady && this.phase === 'ready') {
+      this.startRace();
+    }
+  }
+
+  private showToast(msg: string) {
+    this.toastText = msg;
+    this.toastUntil = performance.now() + 2100;
+  }
+
+  // =========================================================================
+  // INTERNAL BUILD & PREPARE
+  // =========================================================================
+  private rebuildCourse() {
+    const course = COURSES[this.courseIndex];
+    const built = buildCourseTrack(course, this.scene, this.trackGroup, this.skillLevel, this.ownedResources);
+    this.obstacles = built.obstacles;
+    this.pads = built.pads;
+    this.gateGroup = built.gate;
+    this.ownedResources = built.ownedResources;
+    this.particles.clear();
+  }
+
+  private prepareRacers(names: string[], randomSlots: boolean) {
+    resetCameraState(this.tv, this.camera);
+    this.shieldOwner = null;
+    this.gateGroup.visible = !!this.skillLevel;
+    this.actorsGroup.clear();
+    this.particles.clear();
+    this.finishers = [];
+    this.prizeList = [];
+    this.raceTime = this.realTime = this.acc = this.zoom = this.highlight = this.celebrate = 0;
+    this.lastHighlight = -9;
+    this.slowRate = 1;
+    this.photoUntil = this.nextDuel = this.reportEnd = this.reportPriority = this.impactEnd = 0;
+    this.stormAt = 4.2 + Math.random() * 2.8;
+    this.stormCount = 0;
+    this.stormWarned = false;
+    this.watch = null;
+    this.spot = null;
+    this.reactTo = null;
+    this.reactUntil = 0;
+
+    const positions = Array.from(names.keys());
+    if (randomSlots) shuffleArr(positions);
+
+    const course = COURSES[this.courseIndex];
+    this.racers = names.map((name, i) => {
+      const slot = positions[i];
+      const x = (slot - (names.length - 1) * 0.5) * Math.min(2.15, 9.8 / Math.max(1, names.length));
+      const id = i % DRIVERS.length;
+      const obj = buildTeslariderKart(id, this.actorsGroup);
+
+      // 80% scaled soft ground shadow
+      const shadow = addMesh(this.actorsGroup, SHARED_GEO.plane, this.shadowMat, 0, 0, 0, 2.45 * 0.8, 1.56 * 0.8, 1);
+      shadow.rotation.x = -PI / 2;
+
+      const field = new THREE.Mesh(this.fieldGeo, this.fieldMat);
+      field.position.y = 0.85;
+      field.visible = false;
+      obj.add(field);
+
+      const halo = new THREE.Mesh(SHARED_GEO.hoop, this.haloMat);
+      halo.rotation.x = PI / 2;
+      halo.position.y = 0.7;
+      halo.scale.setScalar(1.65);
+      halo.visible = false;
+      obj.add(halo);
+
+      const racer: RacerState = {
+        id,
+        i,
+        name,
+        color: DRIVERS[id].livery,
+        obj,
+        shadow,
+        x,
+        s: 0,
+        y: 0,
+        vy: 0,
+        v: 0,
+        vx: 0,
+        wheelAngle: 0,
+        steerVisual: 0,
+        driftCharge: 0,
+        drifting: 0,
+        spinOut: 0,
+        spinDir: 1,
+        wallGrind: 0,
+        wallGrindSide: 0,
+        divider: null,
+        channel: 0,
+        wallContact: null,
+        wallCool: 0,
+        flat: 0,
+        flatSide: 0,
+        flatMask: 0,
+        reverse: 0,
+        branch: 0,
+        roll: null,
+        charge: null,
+        spinProgress: 0,
+        halo,
+        field,
+        drag: 0,
+        stun: 0,
+        boost: 0,
+        miniBoost: 0,
+        hit: 0,
+        done: 0,
+        seed: Math.random() * 7,
+        shield: false,
+        guard: 0,
+        reboundRow: null,
+        vaulted: false,
+        slide: 0,
+        slideMax: 1,
+        skid: 0,
+        recoil: 0,
+        safeUntil: 0,
+        bodyCool: 0,
+        status: '',
+        statusUntil: 0,
+        draft: 0,
+        charged: false,
+        used: new Set(),
+        cool: new Map(),
+      };
+      // Position initially on start grid
+      const size = bodySize(0, names.length);
+      animateKart(racer, course, 0, 0, true, size, [], [], [], this.reduceMotion);
+      trackPoint(course, x, 0, 0.04, shadow.position);
+      return racer;
+    });
+
+    this.order = this.racers.slice();
+    this.drawMinimap();
+  }
+
+  private selectPrizes(): RacerState[] {
+    const n = this.finishers.length;
+    if (!n) return [];
+    const q = clamp(this.pickQuantity, 1, n);
+    if (this.pickMode === 'first') return [this.finishers[0]];
+    if (this.pickMode === 'last') return [this.finishers[n - 1]];
+    if (this.pickMode === 'top') return this.finishers.slice(0, q);
+    if (this.pickMode === 'rank') return [this.finishers[clamp(q - 1, 0, n - 1)]];
+    const pool = shuffleArr(this.finishers.slice());
+    return pool.slice(0, this.pickMode === 'one' ? 1 : q);
+  }
+
+  // =========================================================================
+  // MAIN FRAME LOOP
+  // =========================================================================
+  private loop = (nowMs: number) => {
+    if (this.disposed) return;
+    this.rafId = requestAnimationFrame(this.loop);
+
+    const rawDt = Math.min(0.08, Math.max(0.001, (nowMs - this.lastFrameMs) / 1000));
+    this.lastFrameMs = nowMs;
+    const tSec = nowMs / 1000;
+
+    if (this.garageOpen) {
+      this.renderGarage(rawDt, tSec);
+      return;
+    }
+
+    const course = COURSES[this.courseIndex];
+
+    // Phase progression
+    if (this.phase === 'count') {
+      this.countdown -= rawDt;
+      const secInt = Math.ceil(this.countdown);
+      if (secInt < this.lastCountBeep && secInt >= 1) {
+        this.lastCountBeep = secInt;
+        this.audio.playCountdown(secInt);
+        this.cueText = String(secInt);
+        this.cueNote = false;
+      }
+      if (this.countdown <= 0) {
+        this.phase = 'running';
+        this.audio.playCountdown(0);
+        this.audio.startRaceMusic();
+        this.cueText = 'GO!';
+        this.cueNote = false;
+        this.pushHud(true);
+      }
+    } else if (this.phase === 'running') {
+      this.realTime += rawDt;
+      this.highlight = Math.max(0, this.highlight - rawDt);
+      this.updateSlowMo();
+
+      this.acc += rawDt * this.speedMul * this.slowRate;
+      const step = 1 / 120;
+      let loops = 0;
+      const physCtx = this.buildPhysicsCtx();
+      while (this.acc >= step && this.phase === 'running' && loops < 16) {
+        stepPhysics(physCtx, step);
+        this.syncBackPhysicsCtx(physCtx);
+        this.acc -= step;
+        loops++;
+      }
+      this.particles.update(rawDt * this.slowRate);
+
+      // Update adaptive racing music tension!
+      const lead = this.order[Math.min(this.finishers.length, Math.max(0, this.order.length - 1))];
+      const next = this.order[this.finishers.length + 1];
+      const close = !!(lead && next && lead.s > 24 && lead.s - next.s < 2.2);
+      this.audio.updateTension(lead ? lead.s / LENGTH : 0, close, this.slowRate < 0.7);
+    } else if (this.phase === 'celebrating') {
+      this.realTime += rawDt;
+      this.celebrate -= rawDt;
+      this.particles.update(rawDt);
+      if (this.celebrate <= 0) {
+        this.phase = 'result';
+        if (this.recorder.state.active) this.recorder.stop();
+        this.pushHud(true);
+      }
+    }
+
+    // Animate Track Obstacles & Pickups
+    for (const o of this.obstacles) {
+      if (o.kind === 'R') {
+        o.obj.rotation.y = wheelAngle(o, this.raceTime);
+      } else if (o.kind === 'G') {
+        const gx = trapX(o, this.raceTime, course.id);
+        trackPoint(course, gx, o.s, 0, o.obj.position);
+      }
+    }
+    for (const p of this.pads) {
+      const spinObj = p.obj.userData.spinItem as THREE.Object3D | undefined;
+      if (spinObj) {
+        spinObj.rotation.y = tSec * 2.6 + p.s;
+        spinObj.position.y = 0.44 + 0.08 * sin(tSec * 3.5 + p.s);
+      }
+    }
+
+    // Animate 80%-Scaled Teslarider Karts & Drivers
+    const ready = this.phase === 'ready' || this.phase === 'count';
+    for (const a of this.racers) {
+      const size = bodySize(a.s, this.racers.length);
+      animateKart(a, course, tSec, this.raceTime, ready, size, this.finishers, this.prizeList, this.order, this.reduceMotion);
+      trackPoint(course, a.x, a.s, 0.04, a.shadow.position);
+      a.shadow.rotation.set(-PI / 2, 0, Math.atan(trackBank(course, a.s)));
+      const sFactor = clamp(1 - a.y * 0.16, 0.45, 1) * size * 1.1;
+      a.shadow.scale.set(2.3 * sFactor, 1.48 * sFactor, 1);
+    }
+
+    // Direct Camera (Mixed / 3rd / 1st Person Real-time!)
+    const camResult = directCameraFrame({
+      tv: this.tv,
+      camera: this.camera,
+      trackGroup: this.trackGroup,
+      course,
+      phase: this.phase,
+      racers: this.racers,
+      order: this.order,
+      finishers: this.finishers,
+      watch: this.watch,
+      spot: this.spot,
+      realTime: this.realTime,
+      celebrate: this.celebrate,
+      zoom: this.zoom,
+      impactShakeLeft: Math.max(0, this.impactEnd - this.realTime),
+      dt: rawDt,
+      widthPx: this.widthPx,
+      heightPx: this.heightPx,
+      leftInset: this.phase === 'ready' && this.widthPx > 920 ? 370 : 0,
+      rightInset: this.widthPx > 920 ? 220 : 0,
+      reduceMotion: this.reduceMotion,
+    });
+
+    this.renderer.render(this.scene, this.camera);
+    this.drawLabelsAndSpeedFx(camResult.hero, camResult.isFirstPerson, tSec);
+    this.drawConfetti(rawDt);
+    this.drawMinimap();
+
+    if (this.recorder.state.active) {
+      this.recorder.captureComposite(this.worldCanvas, this.labelsCanvas, this.fxCanvas);
+    }
+
+    if (nowMs - this.lastHudPushMs >= 55) {
+      this.pushHud(false);
+      this.lastHudPushMs = nowMs;
+    }
+  };
+
+  private renderGarage(dt: number, t: number) {
+    this.labelsCtx.clearRect(0, 0, this.widthPx, this.heightPx);
+    this.fxCtx.clearRect(0, 0, this.widthPx, this.heightPx);
+    this.garageYaw += dt * 0.34;
+    const r = 5.45;
+    this.garageCamera.position.set(
+      sin(this.garageYaw) * cos(this.garagePitch) * r,
+      0.95 + sin(this.garagePitch) * r,
+      cos(this.garageYaw) * cos(this.garagePitch) * r,
+    );
+    this.garageCamera.lookAt(0, 0.92, 0);
+    if (this.garageRoot.children[0]) {
+      this.garageRoot.children[0].position.y = 0.03 * sin(t * 2.5);
+    }
+    this.renderer.render(this.garageScene, this.garageCamera);
+  }
+
+  private buildPhysicsCtx(): PhysicsContext {
+    return {
+      course: COURSES[this.courseIndex],
+      level: this.skillLevel,
+      racers: this.racers,
+      order: this.order,
+      finishers: this.finishers,
+      obstacles: this.obstacles,
+      pads: this.pads,
+      raceTime: this.raceTime,
+      stormAt: this.stormAt,
+      stormCount: this.stormCount,
+      stormWarned: this.stormWarned,
+      shieldOwner: this.shieldOwner,
+      watch: this.watch,
+      particles: this.particles,
+      cb: {
+        onSfx: (kind, intensity) => this.audio.playSfx(kind, intensity),
+        onReport: (text, mode, priority, sec = 1.18) => {
+          if (this.realTime < this.reportEnd && priority < this.reportPriority) return;
+          this.reportText = text;
+          this.reportMode = mode;
+          this.reportPriority = priority;
+          this.reportEnd = this.realTime + sec;
+        },
+        onMoment: (reason) => {
+          if (!this.slowMoEnabled || this.realTime - this.lastHighlight < 4.2 || this.tv.focus > LENGTH - 22) return;
+          this.eventName = reason;
+          this.lastHighlight = this.realTime;
+          this.highlight = 1.25;
+        },
+        onSideCut: (tag, a, b) => this.triggerSideCut(tag, a, b || null),
+        onReact: (a, force = false) => {
+          if (force || this.raceTime >= this.reactUntil || (a === this.order[0] && (this.reactTo?.stun || 0) <= 0)) {
+            this.reactTo = a;
+            this.reactUntil = this.raceTime + 1.15;
+          }
+        },
+        onImpactShake: (duration, kind = 'hit') => {
+          this.impactEnd = Math.max(this.impactEnd, this.realTime + duration);
+          this.impactKind = kind;
+        },
+        onWatchBattles: (before, crossings) => this.watchBattles(before, crossings),
+        onRaceCalls: (prevLeader, crossings) => {
+          if (crossings.length && this.finishers.length === crossings.length) {
+            this.audio.playSfx('pass', 1.0);
+          } else if (this.order[0] && this.order[0] !== prevLeader && this.order[0].s > 20) {
+            this.audio.playSfx('pass', 0.85);
+            this.reportText = `선두 교체! ${this.order[0].name}`;
+            this.reportMode = 'attack';
+            this.reportPriority = 3;
+            this.reportEnd = this.realTime + 1.25;
+            this.reactTo = this.order[0];
+            this.reactUntil = this.raceTime + 1.25;
+          }
+        },
+        onShieldAwarded: () => {
+          this.gateGroup.visible = false;
+          this.audio.playSfx('shield', 1.0);
+        },
+        onAllFinished: () => {
+          this.prizeList = this.selectPrizes();
+          this.spot = null;
+          this.watch = null;
+          this.phase = 'celebrating';
+          this.celebrate = 1.35;
+          this.spawnConfetti();
+          this.audio.playFinishCelebration();
+          this.pushHud(true);
+        },
+      },
+    };
+  }
+
+  private syncBackPhysicsCtx(ctx: PhysicsContext) {
+    this.raceTime = ctx.raceTime;
+    this.order = ctx.order;
+    this.finishers = ctx.finishers;
+    this.stormAt = ctx.stormAt;
+    this.stormCount = ctx.stormCount;
+    this.stormWarned = ctx.stormWarned;
+    this.shieldOwner = ctx.shieldOwner;
+  }
+
+  private triggerSideCut(tag: string, a: RacerState, b: RacerState | null) {
+    if (this.tv.viewMode !== 'mixed' || !a || a.done || this.phase !== 'running' || this.spot !== null) return;
+    if (tag !== 'roll' && this.realTime < this.tv.next) return;
+    if (a.s < 15 || a.s > LENGTH - 12) return;
+    const leader = this.order[Math.min(this.finishers.length, this.order.length - 1)];
+    if (this.watch ? this.watch !== a && this.watch !== b : Math.abs(leader.s - a.s) > 6.5) return;
+    const same = !!b && !b.done && Math.abs(a.s - b.s) < 3.8 && Math.abs(a.x - b.x) < 6;
+    this.tv.hero = a;
+    this.tv.rival = same ? b : null;
+    this.tv.tag = tag;
+    this.tv.side = (same && b ? (a.x + b.x) * 0.5 : a.x) >= 0 ? 1 : -1;
+    this.tv.until = this.realTime + (tag === 'impact' ? 1.1 : 1.48);
+    this.tv.next = this.tv.until + 1.45;
+  }
+
+  private watchBattles(before: RacerState[], crossings: RacerState[]) {
+    if (crossings.length) {
+      if (this.finishers.length === crossings.length || this.finishers.length === this.racers.length || !this.tv.lastCar || this.realTime - this.tv.lastFinish > 0.9) {
+        this.tv.lastFinish = this.realTime;
+        this.tv.lastCar = crossings[0];
+      }
+    }
+    if (this.tv.viewMode !== 'mixed' || this.realTime < this.tv.next || crossings.length || this.phase !== 'running') return;
+    const n = this.finishers.length;
+    for (let j = n; j < Math.min(n + 3, this.order.length - 1); j++) {
+      const a = this.order[j];
+      const b = before[j];
+      if (a !== b && b && !b.done && a.s > b.s && a.s - b.s < 1.2 && Math.abs(a.x - b.x) < 5.9 && a.v > 3) {
+        this.triggerSideCut('pass', a, b);
+        this.audio.playSfx('pass', 0.7);
+        break;
+      }
+    }
+  }
+
+  private updateSlowMo() {
+    const lead = this.order[Math.min(this.finishers.length, Math.max(0, this.order.length - 1))];
+    const second = this.order[this.finishers.length + 1];
+    if (!lead) return;
+    const finishRem = LENGTH - lead.s;
+    const close = !!second && lead.s > 20 && lead.s - second.s < 1.35 && Math.abs(lead.x - second.x) < 4.5;
+    const clash = close && (second.v > lead.v + 0.4 || lead.s - second.s < 0.46 || lead.s > LENGTH - 13);
+
+    if (!this.slowMoEnabled) {
+      this.highlight = this.photoUntil = 0;
+      this.slowRate = 1;
+      this.cueText = this.realTime < 0.65 ? 'GO!' : '';
+      this.cueNote = false;
+      return;
+    }
+
+    if (clash && this.realTime >= this.nextDuel) {
+      this.triggerSideCut('battle', lead, second);
+      this.photoUntil = this.realTime + 1.5;
+      this.nextDuel = this.realTime + 5.6;
+      this.lastHighlight = this.realTime;
+      this.highlight = 0;
+      this.audio.playSfx('duel', 0.8);
+    }
+
+    const duelLeft = this.photoUntil - this.realTime;
+    const nearGoal = finishRem < 9.5;
+    const rate =
+      duelLeft > 0
+        ? 0.16 + 0.22 * (1 - Math.min(1, duelLeft * 2.8, (1.5 - duelLeft) * 4))
+        : this.highlight > 0
+          ? close
+            ? 0.22
+            : 0.34
+          : 1;
+    const lineRate = nearGoal ? clamp(0.15 + finishRem * 0.039, 0.15, 0.52) : 1;
+    this.slowRate = Math.min(rate, lineRate);
+
+    const reason = nearGoal
+      ? close
+        ? '결승 초접전'
+        : '결승선 앞'
+      : duelLeft > 0
+        ? '초접전 배틀'
+        : this.highlight > 0
+          ? `하이라이트 · ${this.eventName}`
+          : '';
+    this.cueText = reason ? `${reason}  ×${this.slowRate.toFixed(2)}` : this.realTime < 0.65 ? 'GO!' : '';
+    this.cueNote = !!reason;
+  }
+
+  // =========================================================================
+  // 2D OVERLAYS: Name Tags, KartRider Speed Lines, 1st-Person Cockpit Visor, Minimap
+  // =========================================================================
+  private drawLabelsAndSpeedFx(hero: RacerState | null, isFirstPerson: boolean, tSec: number) {
+    const ctx = this.labelsCtx;
+    const W = this.widthPx;
+    const H = this.heightPx;
+    ctx.clearRect(0, 0, W, H);
+
+    // 1) KartRider Adrenaline Radial Speed Lines when Boosting or High-Speed!
+    if (this.phase === 'running' && hero && !this.reduceMotion) {
+      const intensity = hero.boost > 0 ? 1 : hero.miniBoost > 0 ? 0.65 : hero.v > 14 ? (hero.v - 14) / 8 : 0;
+      if (intensity > 0.08) {
+        ctx.save();
+        const cx = W * 0.5;
+        const cy = H * 0.48;
+        const lineCount = isFirstPerson ? 36 : 24;
+        for (let i = 0; i < lineCount; i++) {
+          const ang = (i / lineCount) * PI * 2 + sin(tSec * 22 + i) * 0.04;
+          const r0 = Math.min(W, H) * (0.34 + 0.08 * sin(tSec * 30 + i * 2.1));
+          const r1 = Math.max(W, H) * 0.78;
+          ctx.strokeStyle =
+            hero.boost > 0
+              ? `rgba(88, 248, 255, ${0.38 * intensity})`
+              : `rgba(255, 206, 86, ${0.3 * intensity})`;
+          ctx.lineWidth = hero.boost > 0 ? 2.4 : 1.7;
+          ctx.beginPath();
+          ctx.moveTo(cx + cos(ang) * r0, cy + sin(ang) * r0);
+          ctx.lineTo(cx + cos(ang) * r1, cy + sin(ang) * r1);
+          ctx.stroke();
+        }
+        ctx.restore();
+      }
+    }
+
+    // 2) Subtle Sleek 1st-Person Helmet Visor Frame in Cockpit Mode!
+    if (isFirstPerson && hero && this.phase === 'running') {
+      ctx.save();
+      const grad = ctx.createRadialGradient(W / 2, H / 2, Math.min(W, H) * 0.36, W / 2, H / 2, Math.max(W, H) * 0.65);
+      grad.addColorStop(0, 'rgba(0,0,0,0)');
+      grad.addColorStop(1, 'rgba(4,12,24,0.46)');
+      ctx.fillStyle = grad;
+      ctx.fillRect(0, 0, W, H);
+      // Corner visor brackets
+      ctx.strokeStyle = hero.boost > 0 ? 'rgba(92,248,255,0.6)' : 'rgba(255,255,255,0.22)';
+      ctx.lineWidth = 2;
+      const m = 28;
+      const L = 34;
+      ctx.beginPath();
+      ctx.moveTo(m, m + L); ctx.lineTo(m, m); ctx.lineTo(m + L, m);
+      ctx.moveTo(W - m - L, m); ctx.lineTo(W - m, m); ctx.lineTo(W - m, m + L);
+      ctx.moveTo(m, H - m - L); ctx.lineTo(m, H - m); ctx.lineTo(m + L, H - m);
+      ctx.moveTo(W - m - L, H - m); ctx.lineTo(W - m, H - m); ctx.lineTo(W - m, H - m - L);
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    // 3) Projected Floating Racer Nameplates (avoiding overlap & hiding self in 1st person)
+    const placed: [number, number, number, number][] = [];
+    const proj = new THREE.Vector3();
+    const course = COURSES[this.courseIndex];
+    ctx.font = '800 12px "Pretendard", "Malgun Gothic", sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+
+    for (let idx = 0; idx < this.order.length; idx++) {
+      const a = this.order[idx];
+      if (isFirstPerson && a === hero) continue;
+      const size = bodySize(a.s, this.racers.length);
+      trackPoint(course, a.x, a.s, a.y + 2.15 * size, proj);
+      proj.project(this.camera);
+      if (proj.z < -1 || proj.z > 1) continue;
+      const sx = (proj.x * 0.5 + 0.5) * W;
+      const sy = (-proj.y * 0.5 + 0.5) * H;
+      if (sx < 30 || sx > W - 30 || sy < 76 || sy > H - 70) continue;
+
+      const label = `${idx + 1}. ${a.name}`;
+      const tw = ctx.measureText(label).width + 18;
+      const th = 22;
+      const overlap = placed.some(([px, py, pw, ph]) => Math.abs(sx - px) < (tw + pw) * 0.5 && Math.abs(sy - py) < (th + ph) * 0.5);
+      if (overlap && idx > 2) continue;
+      placed.push([sx, sy, tw, th]);
+
+      ctx.fillStyle = idx === 0 ? 'rgba(20,28,46,0.9)' : 'rgba(10,18,32,0.78)';
+      ctx.strokeStyle = idx === 0 ? '#ffdf46' : a.color;
+      ctx.lineWidth = idx === 0 ? 2 : 1.5;
+      ctx.beginPath();
+      ctx.roundRect(sx - tw / 2, sy - th / 2, tw, th, 8);
+      ctx.fill();
+      ctx.stroke();
+
+      ctx.fillStyle = idx === 0 ? '#ffeb70' : '#f4f8ff';
+      ctx.fillText(label, sx, sy + 0.5);
+
+      // Show live status badge above nameplate (e.g., 부스터, 펑크, 후진, 칸막이 마찰!)
+      if (a.status && this.raceTime < a.statusUntil) {
+        ctx.font = '800 10px "Pretendard", sans-serif';
+        const stw = ctx.measureText(a.status).width + 12;
+        ctx.fillStyle = 'rgba(255, 86, 64, 0.9)';
+        ctx.beginPath();
+        ctx.roundRect(sx - stw / 2, sy - th - 6, stw, 16, 6);
+        ctx.fill();
+        ctx.fillStyle = '#ffffff';
+        ctx.fillText(a.status, sx, sy - th + 2);
+        ctx.font = '800 12px "Pretendard", "Malgun Gothic", sans-serif';
+      }
+    }
+  }
+
+  private spawnConfetti() {
+    const colors = ['#ffdf46', '#4ef5ff', '#ff5d87', '#58ff9c', '#ff8b3d', '#ffffff'];
+    this.confettiPieces = Array.from({ length: 130 }, () => ({
+      x: Math.random() * this.widthPx,
+      y: -Math.random() * 140,
+      vx: (Math.random() - 0.5) * 180,
+      vy: 140 + Math.random() * 260,
+      c: colors[Math.floor(Math.random() * colors.length)],
+      r: 4 + Math.random() * 5,
+      rot: Math.random() * PI * 2,
+      vrot: (Math.random() - 0.5) * 8,
+    }));
+  }
+
+  private drawConfetti(dt: number) {
+    const ctx = this.fxCtx;
+    ctx.clearRect(0, 0, this.widthPx, this.heightPx);
+    if (!this.confettiPieces.length) return;
+    for (const p of this.confettiPieces) {
+      p.x += p.vx * dt;
+      p.y += p.vy * dt;
+      p.rot += p.vrot * dt;
+      if (p.y > this.heightPx + 20) {
+        p.y = -12;
+        p.x = Math.random() * this.widthPx;
+      }
+      ctx.save();
+      ctx.translate(p.x, p.y);
+      ctx.rotate(p.rot);
+      ctx.fillStyle = p.c;
+      ctx.fillRect(-p.r, -p.r * 0.55, p.r * 2, p.r * 1.1);
+      ctx.restore();
+    }
+  }
+
+  public drawMinimap() {
+    const canvas = this.mapCanvas;
+    if (!canvas) return;
+    const rect = canvas.getBoundingClientRect();
+    if (rect.width < 10 || rect.height < 10) return;
+    const dpr = Math.min(2, window.devicePixelRatio || 1);
+    const w = Math.round(rect.width * dpr);
+    const h = Math.round(rect.height * dpr);
+    if (canvas.width !== w || canvas.height !== h) {
+      canvas.width = w;
+      canvas.height = h;
+    }
+    const ctx = canvas.getContext('2d')!;
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    const W = rect.width;
+    const H = rect.height;
+    ctx.clearRect(0, 0, W, H);
+
+    const course = COURSES[this.courseIndex];
+    const padX = 18;
+    const padY = 14;
+    const mapX = (worldX: number) => W / 2 + (worldX / 24) * ((W - padX * 2) * 0.5);
+    const mapY = (s: number) => padY + (clamp(s, 0, LENGTH) / LENGTH) * (H - padY * 2);
+
+    // Track ribbon silhouette
+    ctx.fillStyle = 'rgba(130, 175, 210, 0.24)';
+    ctx.strokeStyle = course.railColor + 'aa';
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    for (let i = 0; i <= 80; i++) {
+      const s = (i / 80) * LENGTH;
+      const px = mapX(trackCx(course, s) - trackWidth(course, s));
+      const py = mapY(s);
+      if (i === 0) ctx.moveTo(px, py);
+      else ctx.lineTo(px, py);
+    }
+    for (let i = 80; i >= 0; i--) {
+      const s = (i / 80) * LENGTH;
+      ctx.lineTo(mapX(trackCx(course, s) + trackWidth(course, s)), mapY(s));
+    }
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+
+    // Dividers on minimap
+    ctx.strokeStyle = '#ffbe3d';
+    ctx.lineWidth = 1.4;
+    for (const d of course.dividers) {
+      for (let j = 1; j < d.lanes; j++) {
+        ctx.beginPath();
+        for (let k = 0; k <= 8; k++) {
+          const s = d.start + ((d.end - d.start) * k) / 8;
+          const px = mapX(trackCx(course, s) + dividerX(course, d, s, j));
+          const py = mapY(s);
+          if (k === 0) ctx.moveTo(px, py);
+          else ctx.lineTo(px, py);
+        }
+        ctx.stroke();
+      }
+    }
+
+    // Finish line marker
+    ctx.strokeStyle = '#ffdf46';
+    ctx.lineWidth = 2.5;
+    ctx.beginPath();
+    ctx.moveTo(mapX(trackCx(course, LENGTH) - 3.5), mapY(LENGTH));
+    ctx.lineTo(mapX(trackCx(course, LENGTH) + 3.5), mapY(LENGTH));
+    ctx.stroke();
+
+    // Camera viewport band
+    const camY = mapY(this.tv.focus);
+    ctx.fillStyle = 'rgba(92, 248, 255, 0.16)';
+    ctx.fillRect(4, camY - 9, W - 8, 18);
+
+    // Racers dots
+    for (let idx = this.order.length - 1; idx >= 0; idx--) {
+      const a = this.order[idx];
+      const rx = mapX(trackCx(course, a.s) + a.x);
+      const ry = mapY(a.s);
+      ctx.beginPath();
+      ctx.arc(rx, ry, idx === 0 ? 5.2 : 3.8, 0, PI * 2);
+      ctx.fillStyle = a.color;
+      ctx.fill();
+      ctx.strokeStyle = idx === 0 ? '#ffdf46' : '#08121f';
+      ctx.lineWidth = idx === 0 ? 2 : 1.2;
+      ctx.stroke();
+    }
+  }
+
+  // =========================================================================
+  // SNAPSHOT TO REACT HUD
+  // =========================================================================
+  private pushHud(force: boolean) {
+    void force;
+    const course = COURSES[this.courseIndex];
+    const lead = this.order[Math.min(this.finishers.length, Math.max(0, this.order.length - 1))] || this.racers[0];
+    const second = this.order[this.finishers.length + 1];
+    const watched = this.watch || lead;
+
+    const finishingMode = this.finishers.length > 0 && this.phase === 'running';
+    const percentText = finishingMode
+      ? `${this.finishers.length}/${this.racers.length} 완주`
+      : `${Math.round(clamp(((lead?.s || 0) / LENGTH) * 100, 0, 100))}%`;
+
+    const stateMap: Record<RacePhase, string> = {
+      ready: '출발 대기',
+      count: '카운트다운',
+      running: '레이스 진행 중',
+      paused: '일시정지',
+      celebrating: '전원 완주!',
+      result: '경기 완료',
+    };
+
+    const ranks: RankRowSnapshot[] = this.order.map((a) => ({
+      i: a.i,
+      id: a.id,
+      name: a.name,
+      color: a.color,
+      done: a.done,
+      progress: Math.round(clamp((a.s / LENGTH) * 100, 0, 100)),
+      status: this.raceTime < a.statusUntil ? a.status : '',
+      isFinished: a.done > 0,
+      isPrize: this.prizeList.includes(a),
+      isWatched: this.watch === a,
+      speedKmh: Math.round(Math.max(0, a.v * 14.5)),
+      driftCharge: Math.round(a.driftCharge * 100),
+      boostActive: a.boost > 0 || a.miniBoost > 0,
+    }));
+
+    // Reaction card (Nano Banana 3 Portrait + Live Mood!)
+    const reactCar = this.phase === 'running' && this.raceTime < this.reactUntil ? this.reactTo : this.phase === 'running' ? watched : null;
+    const reactMood = reactCar ? moodOf(reactCar, this.finishers, this.prizeList, this.order, this.raceTime, false) : 'calm';
+
+    // Split bar
+    const gapVal = lead && second ? Math.max(0, lead.s - second.s) : 0;
+    const leftDist = lead ? Math.max(0, LENGTH - lead.s) : LENGTH;
+    const tight = !!second && !!lead && lead.s > 30 && gapVal < 2.4;
+    const splitTitle = !lead
+      ? ''
+      : lead.reverse > 0
+        ? reverseLabel(lead)
+        : lead.flat > 0
+          ? flatLabel(lead)
+          : this.stormWarned && this.raceTime < this.stormAt
+            ? '⚡ 낙뢰 임박!'
+            : this.realTime < this.reportEnd
+              ? this.reportText
+              : leftDist < 12 && tight
+                ? '사진 판독 승부!'
+                : leftDist < 12
+                  ? '결승선 코앞!'
+                  : tight
+                    ? '초접전 배틀!'
+                    : lead.boost > 0
+                      ? '니트로 부스터 질주!'
+                      : '선두 추적 중';
+
+    const splitMode: 'normal' | 'attack' | 'alarm' | 'electric' =
+      this.stormWarned && this.raceTime < this.stormAt
+        ? 'electric'
+        : this.realTime < this.reportEnd
+          ? this.reportMode
+          : leftDist < 12
+            ? 'alarm'
+            : tight || (lead && lead.boost > 0)
+              ? 'attack'
+              : 'normal';
+
+    const pickTitleMap: Record<PickMode, string> = {
+      first: '1위 당첨 결과',
+      last: '마지막 순위 당첨',
+      one: '무작위 1명 당첨',
+      top: `상위 ${this.pickQuantity}명 당첨`,
+      lot: `무작위 ${this.pickQuantity}명 당첨`,
+      rank: `${this.pickQuantity}위 지정 당첨`,
+    };
+
+    const impactLeft = Math.max(0, this.impactEnd - this.realTime);
+
+    this.onHudUpdate({
+      phase: this.phase,
+      stateLabel: stateMap[this.phase],
+      timeText: formatClock(this.raceTime),
+      percentText,
+      finishingMode,
+      courseIndex: this.courseIndex,
+      courseName: course.name,
+      courseSubtitle: course.subtitle,
+      viewMode: this.tv.viewMode,
+      thirdSubAngle: this.tv.thirdSubAngle,
+      activeCameraLabel: getActiveCameraLabel(this.tv),
+      watchingName: this.watch ? this.watch.name : null,
+      hasSpot: this.spot !== null,
+      cueText: this.cueText,
+      cueNote: this.cueNote,
+      toastText: performance.now() < this.toastUntil ? this.toastText : '',
+      speedKmh: watched ? Math.round(Math.max(0, watched.v * 14.8)) : 0,
+      driftPct: watched ? Math.round(watched.driftCharge * 100) : 0,
+      boostActive: !!watched && (watched.boost > 0 || watched.miniBoost > 0),
+      impactKind: impactLeft > 0 ? this.impactKind : '',
+      impactOpacity: clamp(impactLeft * 2.4, 0, 0.85),
+      ranks,
+      reaction: {
+        visible: !!reactCar && this.phase === 'running',
+        driverId: reactCar ? reactCar.id : 0,
+        name: reactCar ? reactCar.name : '',
+        mood: reactMood,
+        moodLabel: reactCar && this.raceTime < reactCar.statusUntil && reactCar.status ? reactCar.status : moodLabel(reactMood),
+        color: reactCar ? reactCar.color : '#4ef5ff',
+        portraitUrl: DRIVERS[reactCar ? reactCar.id : 0].portraitUrl,
+      },
+      split: {
+        visible: this.phase === 'running' && !!lead,
+        mode: splitMode,
+        bulletin: splitTitle,
+        toGo: `${Math.round(leftDist)}m 남음`,
+        duo: second ? `${lead.name} vs ${second.name}` : lead?.name || '',
+        gap: second ? `격차 ${gapVal.toFixed(1)}m` : '단독 주행',
+        progress: clamp((lead?.s || 0) / LENGTH, 0, 1),
+      },
+      result: {
+        open: this.phase === 'result',
+        summary: `${course.name} · ${this.racers.length}명 전원 완주`,
+        pickTitle: pickTitleMap[this.pickMode],
+        prizes: this.prizeList.map((p) => p.name).join(' · '),
+        photoResult:
+          this.finishers.length >= 2 && this.finishers[1].done - this.finishers[0].done < 0.15
+            ? `⚡ 초박빙 승부! 1위와 2위 기록 차 ${(this.finishers[1].done - this.finishers[0].done).toFixed(3)}초`
+            : '',
+        countDone: `${this.finishers.length}명 완료`,
+        rows: ranks,
+      },
+      recording: { ...this.recorder.state },
+      soundEnabled: this.audio.config.enabled,
+      musicStyle: this.audio.config.musicStyle,
+      musicVol: this.audio.config.musicVol,
+      fxVol: this.audio.config.fxVol,
+      recordSound: this.audio.config.recordSound,
+    });
+  }
+}

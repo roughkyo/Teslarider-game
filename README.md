@@ -1,69 +1,63 @@
-# 테슬라이더 · Teslarider
+# 테슬라이더 3D · 카트 레이싱 에디션 (Teslarider Kart 3D)
 
-수업에서 발표 순서나 당첨 모둠을 정하는 **1~32인용 3D 자동 레이스**입니다. 선생님이 명단과 당첨 방식을 정하면 동물 드라이버들이 같은 출발선에서 달립니다. 선두가 먼저 들어와도 마지막 주자가 도착할 때까지 경기가 이어지고, 결과 화면에는 전원 순위와 당첨자가 함께 표시됩니다.
+수업 발표 순서나 당첨 모둠을 정하는 **카트라이더 감성의 1~32인용 3D 자동 레이스**입니다.  
+**Next.js (App Router) + React 19 + TypeScript + Three.js** 기반의 모듈화 구조로 전면 리뉴얼되었습니다.
 
-![급식 종 쳤다, 뛰어! 코스에서 여섯 모둠이 같은 출발선에 선 모습](26-12-20-teslarider-grid.jpg)
+## 주요 업그레이드 내역 (v2.0)
 
-## 교실에서 바로 실행하기
+1. **나노바나나3 캐릭터 아트 & 테슬라이더 GT 카트 업그레이드**
+   - 8종 동물 드라이버(토끼·호랑이·너구리·곰·고양이·허스키·판다·여우) 초상화와 테슬라이더 GT 커스텀 카본 리버리·번개 엠블럼 텍스처를 적용했습니다.
+   - 3D 카트에는 프론트 에어로 윙, 사이드포드, 듀얼 스트럿 GT 리어 스포일러, 트윈 니트로 배기 노즐(부스터 제트 불꽃), 사이버 LED 라이트바·브레이크등, 레이싱 헬멧/고글/스카프를 추가했습니다.
+   - **360° 인터랙티브 차고**에서 8종 차량과 드라이버를 직접 돌려보며 감상할 수 있습니다.
+2. **캐릭터 & 카트 80% 컴팩트 스케일 적용**
+   - 시각 메쉬와 충돌 반경·타이어 트랙 폭을 모두 기존 대비 **80%(`KART_SCALE_FACTOR = 0.8`)**로 정밀 축소해 추월과 드리프트 배틀 공간을 넓혔습니다.
+3. **Next.js · React · TypeScript 모듈화 아키텍처**
+   - 단일 HTML 구조에서 `src/engine/`, `src/components/`, `src/types/`, `public/assets/`, `public/audio/`로 역할을 분리했습니다.
+   - 정적 내보내기(`output: 'export'`)를 지원합니다.
+4. **실시간 3모드 관람 시점 전환 (`[1 · 2 · 3 / V]`)**
+   - **1·3인칭 혼합 관람 (자동 중계)**: 기본 3인칭 추적·코너·항공·접전 컷에 더해 니트로 부스터·추월 순간 1인칭 콕핏 시점이 자동으로 교차합니다.
+   - **3인칭 관람**: 카트라이더 스타일 후방 추적(및 정면 중계 / 항공 시점 세부 전환 지원).
+   - **1인칭 콕핏**: 핸들 조작과 속도 반응형 FOV, 코너 롤링이 적용된 운전석 1인칭 시점.
+5. **정교화된 충돌·칸막이·드리프트 물리 로직**
+   - **칸막이(`guideCar` → `handleDividerCollision`)**: 정면 선단 충돌 시 스파크·반동과 함께 넓은 차선으로 자연스럽게 유도되며, 측면 접촉 시 법선/접선 속도 분해를 통해 월 그라인딩 마찰 불꽃·진입각 비례 감속·카운터 스티어가 작동합니다.
+   - **장애물별 차별화 효과**: 대형 범퍼(탄성 넉백·스핀아웃·충격파), 핀볼 핀(각도 반사), 회전봉(실제 회전 날 접선 속도 전달), 바나나(360° 스핀), 압핀(개별 바퀴 펑크 쏠림/양쪽 3초 피트스톱), 감전(EMP 스턴), 3초 후진(재출발 터보).
+   - **카트라이더 드리프트 & 순간 부스터**: 급커브 진입 시 드리프트 게이지와 파란→주황 불꽃이 쌓이며 코너 탈출 시 순간 부스터가 발동합니다.
+6. **8종 카트라이더 테마 맵**
+   - `우리모둠 영광의 레이서` (빌리지) · `양파고의 어리둥절저리둥절` (정글) · `혼돈의 카오스!` (네온 사이버) · `갈림길 눈치게임 대작전!` (사막 피라미드) · `1등만 아니면 되!` (아이스 글레이셔) · `발바닥 불났다, 튀어!` (마그마 화산) · `우주 끝까지 폭주기관차!` (코스믹 오비탈) · `꼴등의 탑` (미드나잇 그랑프리).
+7. **고긴장감 Pixabay 레이싱 배경음 & 효과음**
+   - 신규 액션 레이싱 BGM과 니트로 부스터·드리프트 스키드·금속 충돌·전기 감전 효과음을 통합했습니다.
 
-1. GitHub에서 **Code → Download ZIP**을 선택하고 압축을 풉니다.
-2. 배포본의 **`index.html`**을 Chrome 또는 Edge에서 엽니다. 게임, 3D 엔진과 소리가 HTML에 들어 있어 파일 하나만 복사해도 오프라인으로 실행됩니다.
-3. **모둠명**을 선택하고 아래 예시처럼 참가자를 입력합니다. 쉼표, 줄바꿈, 탭으로 구분할 수 있습니다.
+## 실행 및 빌드 방법
 
-   ```text
-   1모둠, 2모둠, 3모둠, 4모둠, 5모둠, 6모둠
-   ```
+```bash
+# 1. 의존성 설치
+npm install
 
-4. **당첨 방식**과 코스를 고른 뒤 **레이스 시작**을 누릅니다. 처음부터 영상을 남기려면 대신 **화면 녹화**를 누르세요.
+# 2. 로컬 개발 서버 실행 (http://localhost:3000)
+npm run dev
 
-> 발표 순서가 필요하면 전원 순위를 사용하세요. 순위와 무관하게 두 모둠을 뽑으려면 **무작위 N명 뽑기**에서 인원을 2로 설정합니다.
+# 3. 타입 검사 & 프로덕션 정적 빌드 (out/ 생성)
+npm run typecheck
+npm run build
+```
 
-## 경기 설정
+## 프로젝트 구조
 
-| 항목 | 선택할 수 있는 내용 |
-| --- | --- |
-| 참가 명칭 | 이름, 학번, 모둠명, 자유 입력 |
-| 순위로 뽑기 | 1위, 마지막, 상위 N명, 지정 순위 |
-| 무작위로 뽑기 | 1명 또는 N명 |
-| 경기 속도 | 느리게, 보통, 빠르게 |
-| 스킬 강도 | 끄기, 약하게, 중간, 강하게 |
-| 중계 | 자동, 정면, 후방, 항공 시점과 접전·결승 슬로모션 |
+```text
+├── public/
+│   ├── assets/
+│   │   ├── drivers/   # 8종 드라이버 초상화
+│   │   └── kart/      # 테슬라이더 GT 리버리·엠블럼 텍스처
+│   └── audio/         # Pixabay 레이싱 BGM & 효과음 10종
+├── src/
+│   ├── app/           # Next.js App Router (layout, page, globals.css)
+│   ├── components/    # SetupPanel, CameraSwitcher, GarageModal, SoundMixerModal, ResultsModal, TeslariderApp
+│   ├── engine/        # tracks, geometry, kartBuilder, trackBuilder, physics, cameraDirector, particles, audioEngine, recorder, raceEngine
+│   └── types/         # TypeScript 공용 타입 정의
+```
 
-같은 이름이 여러 번 들어가면 번호가 붙습니다. `별빛*3`은 별빛이라는 이름으로 세 자리를 만듭니다. 참가자마다 한 자리씩 배정하려면 명단 중복을 확인하세요.
+## 음원 출처 및 라이선스
 
-## 코스와 관전
-
-| 코스 | 관전 포인트 |
-| --- | --- |
-| 급식 종 쳤다, 뛰어! | 연속 S자 고갯길과 압핀 구간 |
-| 쌤, 쟤가 밀었어요! | 핀볼 계단과 쌍둥이 섬 |
-| 발표의 수레바퀴 | 원형 경기장 세 곳과 나란히 도는 회전봉 |
-| 내가 먼저 들어갈꼬얌얌! | 두 번 갈라지고 합쳐지는 도로 |
-| 제발, 1등만 아니면 돼! | 지그재그 협곡과 좁아지는 통로 |
-
-오른쪽 **미니맵**을 누르면 전체 코스와 순위가 펼쳐집니다. 지도에서 구간이나 참가자를 선택해 카메라로 따라갈 수 있습니다.
-
-### 압핀과 장애물
-
-- **연두색 ▲ 압핀**은 바퀴가 밟았을 때 터집니다. 한쪽이 터지면 그쪽으로 3초간 쏠립니다. 같은 쪽을 다시 밟아도 시간이 늘어나지 않습니다.
-- **양쪽 펑크**는 두 바퀴가 동시에 밟거나 첫 펑크가 복구되기 전에 반대쪽이 터졌을 때 발생합니다. 두 번째 펑크부터 3초간 정지한 뒤 자동으로 다시 출발합니다.
-- **빨간 ◀◀ 표지**에 부딪히면 3초 동안 후진합니다. **노란 칸막이**에 닿으면 속도가 줄어듭니다.
-- **방어막**은 첫 관문을 가장 먼저 지난 한 명이 받습니다. **360° 로스터**를 획득하면 다음 장애물 줄에서 자동으로 회전 점프합니다.
-
-효과 시간은 경기 시계 기준입니다. 경기 속도와 슬로모션에 따라 화면에서 보이는 시간은 달라집니다. 스킬을 끄면 압핀과 후진 함정이 사라지고 기본 장애물이 남습니다.
-
-## 녹화와 공유
-
-- **화면 녹화**를 경기 도중에 누르면 그 시점부터 녹화합니다. 전원이 완주하면 MP4 다운로드가 시작됩니다. 게임 화면과 게임 소리만 녹화하며 마이크 입력은 사용하지 않습니다.
-- 녹화에는 MP4 인코딩을 지원하는 브라우저가 필요합니다. 저장되지 않으면 최신 Chrome이나 Edge에서 다운로드 권한을 확인하세요. 소리를 끈 상태로 녹화를 시작하면 무음으로 저장됩니다.
-- 파일에 참가자 이름과 순위가 보입니다. 수업 영상을 공유할 때는 모둠명이나 별칭을 권장합니다.
-- 소리 설정에서 예고편 음악과 레이스 비트를 바꿀 수 있습니다. 예고편 음악의 Content ID 안내와 출처도 같은 화면에 있습니다.
-
-## 구성과 출처
-
-공개 배포본의 실행 파일은 `index.html`입니다. 날짜별 개발본이 함께 있는 작업 폴더에서는 `26-12-20-marble-sprint-3d-pitstop.html`이 압핀 버전입니다.
-
-- 3D 렌더링에 [Three.js 0.160.1](https://github.com/mrdoob/three.js/tree/r160)을 사용합니다. MIT 저작권 및 라이선스 고지를 HTML 안에 포함했습니다.
-- 배경음악은 NiKneT_Art의 [Trailer Music Thriller High Tension Orchestral Cinematic](https://pixabay.com/music/build-up-scenes-trailer-music-thriller-high-tension-orchestral-cinematic-253970/)입니다.
-- 효과음은 DRAGON-STUDIO의 [Simple Whoosh](https://pixabay.com/sound-effects/film-special-effects-simple-whoosh-382724/)와 SUBMORITY의 [BOOM Geomorphism](https://pixabay.com/sound-effects/film-special-effects-boom-geomorphism-cinematic-trailer-sound-effects-123876/)을 사용합니다. [Pixabay 이용 조건](https://pixabay.com/service/license-summary/)을 확인할 수 있습니다.
-- 코스와 미니맵 설계에 [Marble Roulette](https://lazygyu.github.io/roulette/)를 참고했습니다.
+- **BGM**: lNPLUSMUSIC (Andrii Poradovskyi) — *Action Racing Speed Music* (Pixabay, YouTube Content ID 등록곡), NiKneT_Art — *Trailer Music Thriller High Tension Orchestral Cinematic* (Pixabay)
+- **SFX**: freesound_community (*Boost*, *Light Metal Crash*, *ELECTRIC_ZAP_001*), floraphonic (*Rubber Tire Screech 7*), DRAGON-STUDIO (*Simple Whoosh*), SUBMORITY (*BOOM Geomorphism*) — [Pixabay Content License](https://pixabay.com/service/license-summary/)
+- **3D 엔진**: [Three.js](https://threejs.org/) (MIT License)
