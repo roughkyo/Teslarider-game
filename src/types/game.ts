@@ -9,11 +9,13 @@ export type PickMode = 'first' | 'last' | 'one' | 'top' | 'lot' | 'rank';
 export type NameMode = 0 | 1 | 2 | 3; // 0: 이름, 1: 학번, 2: 모둠명, 3: 자유 입력
 export type SkillLevel = 0 | 1 | 2 | 3; // 0: 끄기, 1: 약하게, 2: 중간, 3: 강하게
 export type MusicStyle = 'trailer' | 'beat';
+export type CourseDifficulty = 'easy' | 'normal' | 'hard'; // 단순 / 보통 / 복잡
+export type MaxRaceTimeSec = 80 | 90 | 100 | 105 | 110 | 120;
 
 export type CourseThemeType =
   | 'village'
   | 'jungle'
-  | 'neon'
+  | 'haunted'
   | 'desert'
   | 'ice'
   | 'volcano'
@@ -31,7 +33,8 @@ export interface DriverProfile {
   portraitUrl: string;
 }
 
-export type ObstacleKind = 'P' | 'B' | 'R' | 'V' | 'T' | 'G';
+// W = Flying Oncoming Monster Tire, N = Roaming Tornado Vortex, F = Final-Sector Wind Gust Zone, C = Pop-Up Traffic Cone (라바콘)!
+export type ObstacleKind = 'P' | 'B' | 'R' | 'V' | 'T' | 'G' | 'W' | 'N' | 'F' | 'C';
 export type RowKind = 'P' | 'B' | 'S' | 'M' | 'L';
 export type PadType = 'boost' | 'brake' | 'banana' | 'electric' | 'roster';
 
@@ -47,6 +50,7 @@ export interface CourseConfig {
   name: string;
   subtitle: string;
   theme: CourseThemeType;
+  difficulty: CourseDifficulty;
   badge: string;
   skyTop: string;
   skyBottom: string;
@@ -77,6 +81,8 @@ export interface CourseConfig {
 
 export interface ObstacleEntity {
   kind: ObstacleKind;
+  variant?: 'blue' | 'black';
+  singleArm?: boolean; // True = Single-arm 360° rotating gate bar ([0..+reach] only!)
   s: number;
   x: number;
   r: number;
@@ -85,6 +91,23 @@ export interface ObstacleEntity {
   phase: number;
   plate?: boolean;
   obj: THREE.Object3D;
+  // v6.1 Real-world visual impact reaction state (bumper pop, pin wobble, rotor shudder)
+  hitAnim?: number;
+  hitDirX?: number;
+  hitDirZ?: number;
+  // v7.2 Destructible barrier durability ('V' Reverse Plate: 3 hits -> shattered & passable!)
+  hp?: number;
+  maxHp?: number;
+  breakAnim?: number;
+  // v6.1 Dynamic rigid-body state for oncoming giant tires ('W')
+  dynS?: number;
+  dynX?: number;
+  dynY?: number;
+  dynVs?: number;
+  dynVx?: number;
+  dynVy?: number;
+  dynSpin?: number;
+  dynReady?: boolean;
 }
 
 export interface PadEntity {
@@ -111,6 +134,14 @@ export interface RollState {
   height: number;
 }
 
+export interface TornadoTrapState {
+  obs: ObstacleEntity;
+  variant: 'blue' | 'black';
+  timeLeft: number;
+  duration: number;
+  angle: number;
+}
+
 export interface RacerState {
   id: number;
   i: number;
@@ -126,6 +157,8 @@ export interface RacerState {
   vx: number;
   wheelAngle: number;
   steerVisual: number;
+  steerDir: number; // Deliberate obstacle-avoidance steering: -1 = A방향(좌), +1 = B방향(우), 0 = 직진
+  steerTimer: number; // Active A/B avoidance steering duration (seconds)
   driftCharge: number; // KartRider drift gauge 0..1
   drifting: number; // -1, 0, 1
   spinOut: number; // KartRider spin-out timer (banana/bumper)
@@ -165,6 +198,9 @@ export interface RacerState {
   iceSlip: number; // Smooth visual fishtail yaw angle on icy tracks
   stuckTime: number; // Anti-Stuck Watchdog accumulator (seconds without >= 0.65m progress)
   stuckRefS: number; // Reference progress s for Anti-Stuck Watchdog
+  tornadoTrap: TornadoTrapState | null; // Active 3s tornado vortex suction capture!
+  tornadoPushBack: number; // Black super-tornado 2~3s violent backward push timer!
+  roadsterCool: number; // Cooldown gating Tesla Roadster special effects (50% rate overhaul)
   recoil: number;
   safeUntil: number;
   bodyCool: number;
@@ -214,6 +250,7 @@ export interface SplitSnapshot {
 
 export interface ResultSnapshot {
   open: boolean;
+  timedOut: boolean;
   summary: string;
   pickTitle: string;
   prizes: string;
@@ -242,6 +279,8 @@ export interface HudSnapshot {
   phase: RacePhase;
   stateLabel: string;
   timeText: string;
+  maxTimeSec: MaxRaceTimeSec;
+  remainingSec: number;
   percentText: string;
   finishingMode: boolean;
   courseIndex: number;

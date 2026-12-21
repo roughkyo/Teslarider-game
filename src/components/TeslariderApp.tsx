@@ -15,9 +15,9 @@ import {
   VolumeX,
   X,
 } from 'lucide-react';
-import { COURSES, DRIVERS, EXAMPLE_LISTS } from '@/engine/tracks';
+import { COURSES, DIFFICULTY_META, DRIVERS, EXAMPLE_LISTS, formatLimitClock, formatLimitKorean } from '@/engine/tracks';
 import { RaceEngine, formatClock, parseRosterInput } from '@/engine/raceEngine';
-import type { HudSnapshot, NameMode, PickMode, SkillLevel } from '@/types/game';
+import type { HudSnapshot, MaxRaceTimeSec, NameMode, PickMode, SkillLevel } from '@/types/game';
 import SetupPanel from './SetupPanel';
 import CameraSwitcher from './CameraSwitcher';
 import GarageModal from './GarageModal';
@@ -28,6 +28,8 @@ const INITIAL_HUD: HudSnapshot = {
   phase: 'ready',
   stateLabel: '출발 대기',
   timeText: '00:00.00',
+  maxTimeSec: 90,
+  remainingSec: 90,
   percentText: '0%',
   finishingMode: false,
   courseIndex: 0,
@@ -74,6 +76,7 @@ const INITIAL_HUD: HudSnapshot = {
   },
   result: {
     open: false,
+    timedOut: false,
     summary: '',
     pickTitle: '',
     prizes: '',
@@ -92,7 +95,7 @@ const INITIAL_HUD: HudSnapshot = {
   soundEnabled: true,
   musicStyle: 'trailer',
   musicVol: 68,
-  fxVol: 76,
+  fxVol: 92,
   recordSound: true,
 };
 
@@ -112,6 +115,7 @@ export default function TeslariderApp() {
   const [pickQuantity, setPickQuantity] = useState<number>(1);
   const [speedMul, setSpeedMul] = useState<number>(1);
   const [skillLevel, setSkillLevel] = useState<SkillLevel>(2);
+  const [maxTimeSec, setMaxTimeSec] = useState<MaxRaceTimeSec>(90);
   const [slowMo, setSlowMo] = useState<boolean>(true);
   const [recordArmed, setRecordArmed] = useState<boolean>(false);
   const [mapExpanded, setMapExpanded] = useState<boolean>(false);
@@ -214,10 +218,12 @@ export default function TeslariderApp() {
     setPickQuantity(1);
     setSpeedMul(1);
     setSkillLevel(2);
+    setMaxTimeSec(90);
     setSlowMo(true);
     engineRef.current?.setPickConfig('first', 1);
     engineRef.current?.setSpeedMultiplier(1);
     engineRef.current?.setSkillLevel(2);
+    engineRef.current?.setMaxTimeSec(90);
     engineRef.current?.setSlowMo(true);
   };
 
@@ -226,6 +232,7 @@ export default function TeslariderApp() {
     engineRef.current?.setPickConfig(pickMode, pickQuantity);
     engineRef.current?.setSpeedMultiplier(speedMul);
     engineRef.current?.setSkillLevel(skillLevel);
+    engineRef.current?.setMaxTimeSec(maxTimeSec);
     engineRef.current?.setSlowMo(slowMo);
     setMapExpanded(false);
     setMixerOpen(false);
@@ -315,7 +322,18 @@ export default function TeslariderApp() {
 
           <div className="clock-box">
             <span className="state-dot">{hud.stateLabel}</span>
-            <span className="clock-time">{hud.timeText}</span>
+            <span
+              className="clock-time"
+              style={{
+                color: hud.phase === 'running' && hud.remainingSec <= 15 ? '#ff6b86' : undefined,
+              }}
+              title={`최대 종료시간 ${formatLimitKorean(hud.maxTimeSec)}`}
+            >
+              {hud.timeText}
+              <span style={{ fontSize: 11, opacity: 0.62, marginLeft: 5 }}>
+                / {formatLimitClock(hud.maxTimeSec)}
+              </span>
+            </span>
           </div>
 
           <nav className="nav-actions">
@@ -376,9 +394,15 @@ export default function TeslariderApp() {
           pickQuantity={pickQuantity}
           speedMul={speedMul}
           skillLevel={skillLevel}
+          maxTimeSec={maxTimeSec}
           slowMo={slowMo}
           recordEnabled={recordArmed}
-          onChangeCourse={(idx) => engineRef.current?.setCourse(idx)}
+          onChangeCourse={(idx) => {
+            const normIdx = ((idx % COURSES.length) + COURSES.length) % COURSES.length;
+            const defSec = DIFFICULTY_META[COURSES[normIdx].difficulty].defaultSec;
+            setMaxTimeSec(defSec);
+            engineRef.current?.setCourse(normIdx);
+          }}
           onChangeNameMode={(m) => setNameMode(m)}
           onChangeRosterText={handleRosterTextChange}
           onShuffleRoster={handleShuffle}
@@ -397,6 +421,10 @@ export default function TeslariderApp() {
           onChangeSkill={(lvl) => {
             setSkillLevel(lvl);
             engineRef.current?.setSkillLevel(lvl);
+          }}
+          onChangeMaxTimeSec={(sec) => {
+            setMaxTimeSec(sec);
+            engineRef.current?.setMaxTimeSec(sec);
           }}
           onChangeSlowMo={(on) => {
             setSlowMo(on);
@@ -658,6 +686,7 @@ export default function TeslariderApp() {
       <ResultsModal
         result={hud.result}
         hasClip={hud.recording.hasClip}
+        recordingActive={hud.recording.active}
         onBackToSetup={() => engineRef.current?.stopToSetup()}
         onRestart={() => {
           if (recordArmed && !hud.recording.active) engineRef.current?.toggleRecording(false);

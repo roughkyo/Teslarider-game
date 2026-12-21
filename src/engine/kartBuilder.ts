@@ -29,8 +29,19 @@ let glazingMat: THREE.MeshPhysicalMaterial | null = null;
 let nitroFlameMat: THREE.MeshBasicMaterial | null = null;
 let driftFlameMat: THREE.MeshBasicMaterial | null = null;
 let thrusterJetMat: THREE.MeshBasicMaterial | null = null;
+let thrusterVaporMat: THREE.MeshBasicMaterial | null = null;
 let sideGasJetMat: THREE.MeshBasicMaterial | null = null;
+let sideGasVaporMat: THREE.MeshBasicMaterial | null = null;
+let headlightFlareMat: THREE.MeshBasicMaterial | null = null;
+let groundCloudMat: THREE.MeshBasicMaterial | null = null;
+let crimsonGlowMat: THREE.MeshBasicMaterial | null = null;
+let nozzleCoreMat: THREE.MeshBasicMaterial | null = null;
 let brakeLightMat: THREE.MeshBasicMaterial | null = null;
+
+let jetOuterGeo: THREE.CylinderGeometry | null = null;
+let jetCoreGeo: THREE.CylinderGeometry | null = null;
+let sideJetConeGeo: THREE.CylinderGeometry | null = null;
+let groundDiscGeo: THREE.PlaneGeometry | null = null;
 
 // Cached Blender 5.3.0 Showroom Tesla Roadster 2.0 / Überturbine + 8 Pixar Animal Drivers GLB prototypes
 interface PendingBlenderKart {
@@ -103,30 +114,68 @@ function ensureKartMaterials() {
     depthWrite: false,
     side: THREE.DoubleSide,
   });
-  // SpaceX Cold-Gas Vertical Thruster Mach-Diamond Jet Texture (white-hot core -> icy blue plume)
+  // SpaceX Cold-Gas Vertical Thruster Mach-Diamond Inner Core (blinding white-hot -> icy cyan)
   thrusterJetMat = new THREE.MeshBasicMaterial({
-    map: makeCanvasTexture(64, 128, (c, w, h) => {
+    map: makeCanvasTexture(64, 256, (c, w, h) => {
       const g = c.createLinearGradient(0, 0, 0, h);
       g.addColorStop(0, '#ffffff');
-      g.addColorStop(0.24, '#e6f9ff');
-      g.addColorStop(0.55, '#7ad8ffbb');
-      g.addColorStop(0.82, '#4ba8e855');
+      g.addColorStop(0.18, '#f0fcff');
+      g.addColorStop(0.5, '#8ee6ffdd');
+      g.addColorStop(0.84, '#5ec4ff66');
       g.addColorStop(1, '#3a88cc00');
       c.fillStyle = g;
       c.fillRect(0, 0, w, h);
+      // Mach shock-diamond bright pulses along the high-pressure column
+      for (let k = 0; k < 5; k++) {
+        const cy = 22 + k * 42;
+        const dg = c.createRadialGradient(w / 2, cy, 2, w / 2, cy, 20);
+        dg.addColorStop(0, 'rgba(255,255,255,0.92)');
+        dg.addColorStop(1, 'rgba(255,255,255,0)');
+        c.fillStyle = dg;
+        c.fillRect(0, cy - 22, w, 44);
+      }
     }),
     blending: THREE.AdditiveBlending,
     transparent: true,
     depthWrite: false,
     side: THREE.DoubleSide,
   });
-  // SpaceX Side Attitude-Control Cold-Gas Plume Texture
+  // SpaceX Cold-Gas Outer Volumetric White Vapor Column (NormalBlending so it pops even on bright daylight tracks!)
+  thrusterVaporMat = new THREE.MeshBasicMaterial({
+    map: makeCanvasTexture(128, 256, (c, w, h) => {
+      const g = c.createLinearGradient(0, 0, 0, h);
+      g.addColorStop(0, 'rgba(255,255,255,0.98)');
+      g.addColorStop(0.18, 'rgba(242,250,255,0.92)');
+      g.addColorStop(0.62, 'rgba(225,244,255,0.78)');
+      g.addColorStop(0.88, 'rgba(210,236,252,0.44)');
+      g.addColorStop(1, 'rgba(200,230,250,0)');
+      c.fillStyle = g;
+      c.fillRect(0, 0, w, h);
+      // Turbulent vertical cold-gas vapor streaks & wisps
+      for (let i = 0; i < 42; i++) {
+        const sx = Math.random() * w;
+        const sy = Math.random() * h;
+        const rw = 6 + Math.random() * 14;
+        const rh = 24 + Math.random() * 54;
+        const sg = c.createRadialGradient(sx, sy, 1, sx, sy, rh * 0.5);
+        sg.addColorStop(0, i % 3 === 0 ? 'rgba(255,255,255,0.52)' : 'rgba(185,226,248,0.28)');
+        sg.addColorStop(1, 'rgba(255,255,255,0)');
+        c.fillStyle = sg;
+        c.fillRect(sx - rw, sy - rh * 0.5, rw * 2, rh);
+      }
+    }),
+    transparent: true,
+    opacity: 0.92,
+    depthWrite: false,
+    side: THREE.DoubleSide,
+  });
+  // SpaceX Side Attitude-Control Horizontal Cold-Gas Core Plume
   sideGasJetMat = new THREE.MeshBasicMaterial({
-    map: makeCanvasTexture(128, 64, (c, w, h) => {
+    map: makeCanvasTexture(256, 64, (c, w, h) => {
       const g = c.createLinearGradient(0, 0, w, 0);
-      g.addColorStop(0, '#ffffffea');
-      g.addColorStop(0.25, '#cfefffcc');
-      g.addColorStop(0.65, '#99cce866');
+      g.addColorStop(0, '#ffffffff');
+      g.addColorStop(0.22, '#e2f7ffdd');
+      g.addColorStop(0.62, '#a8dcf577');
       g.addColorStop(1, '#7ab8dd00');
       c.fillStyle = g;
       c.fillRect(0, 0, w, h);
@@ -136,7 +185,111 @@ function ensureKartMaterials() {
     depthWrite: false,
     side: THREE.DoubleSide,
   });
+  // SpaceX Side Horizontal Billowing White Vapor Stream (NormalBlending for high visibility!)
+  sideGasVaporMat = new THREE.MeshBasicMaterial({
+    map: makeCanvasTexture(256, 128, (c, w, h) => {
+      const g = c.createLinearGradient(0, 0, w, 0);
+      g.addColorStop(0, 'rgba(255,255,255,0.95)');
+      g.addColorStop(0.28, 'rgba(238,249,255,0.82)');
+      g.addColorStop(0.68, 'rgba(214,238,252,0.46)');
+      g.addColorStop(1, 'rgba(195,228,248,0)');
+      c.fillStyle = g;
+      c.fillRect(0, 0, w, h);
+      // Soft tapered vertical alpha falloff + puffy gas eddies
+      for (let i = 0; i < 28; i++) {
+        const px = 16 + Math.random() * (w - 40);
+        const py = 24 + Math.random() * (h - 48);
+        const pr = 14 + Math.random() * 24;
+        const pg = c.createRadialGradient(px, py, 2, px, py, pr);
+        pg.addColorStop(0, 'rgba(255,255,255,0.48)');
+        pg.addColorStop(1, 'rgba(255,255,255,0)');
+        c.fillStyle = pg;
+        c.fillRect(px - pr, py - pr, pr * 2, pr * 2);
+      }
+    }),
+    transparent: true,
+    opacity: 0.88,
+    depthWrite: false,
+    side: THREE.DoubleSide,
+  });
+  // Blazing Cyber-LED Full-Width Headlight Overdrive Flare!
+  headlightFlareMat = new THREE.MeshBasicMaterial({
+    map: makeCanvasTexture(256, 64, (c, w, h) => {
+      const g = c.createRadialGradient(w / 2, h / 2, 4, w / 2, h / 2, w * 0.48);
+      g.addColorStop(0, 'rgba(255,255,255,1)');
+      g.addColorStop(0.35, 'rgba(230,250,255,0.88)');
+      g.addColorStop(0.7, 'rgba(110,228,255,0.36)');
+      g.addColorStop(1, 'rgba(90,210,255,0)');
+      c.fillStyle = g;
+      c.fillRect(0, 0, w, h);
+    }),
+    blending: THREE.AdditiveBlending,
+    transparent: true,
+    depthWrite: false,
+    side: THREE.DoubleSide,
+  });
+  // Billowing Ground-Impact Cold-Gas Vapor Carpet Texture
+  groundCloudMat = new THREE.MeshBasicMaterial({
+    map: makeCanvasTexture(256, 256, (c, w, h) => {
+      const blobs: [number, number, number, number][] = [
+        [128, 128, 112, 0.88],
+        [76, 108, 68, 0.68],
+        [180, 112, 68, 0.68],
+        [114, 72, 64, 0.62],
+        [146, 180, 66, 0.62],
+        [82, 168, 54, 0.54],
+        [176, 164, 54, 0.54],
+      ];
+      for (const [cx, cy, r, a] of blobs) {
+        const bg = c.createRadialGradient(cx, cy, r * 0.1, cx, cy, r);
+        bg.addColorStop(0, `rgba(255,255,255,${a})`);
+        bg.addColorStop(0.52, `rgba(234,247,255,${a * 0.68})`);
+        bg.addColorStop(0.84, `rgba(204,234,250,${a * 0.22})`);
+        bg.addColorStop(1, 'rgba(190,225,245,0)');
+        c.fillStyle = bg;
+        c.fillRect(0, 0, w, h);
+      }
+    }),
+    transparent: true,
+    opacity: 0.9,
+    depthWrite: false,
+    side: THREE.DoubleSide,
+  });
+  // Dramatic Crimson-Orange Stage Backlight Flare shining through the billowing smoke (matches reference image!)
+  crimsonGlowMat = new THREE.MeshBasicMaterial({
+    map: makeCanvasTexture(128, 128, (c, w, h) => {
+      const g = c.createRadialGradient(64, 64, 4, 64, 64, 62);
+      g.addColorStop(0, 'rgba(255,248,236,1)');
+      g.addColorStop(0.28, 'rgba(255,112,86,0.92)');
+      g.addColorStop(0.62, 'rgba(255,40,36,0.42)');
+      g.addColorStop(1, 'rgba(255,20,20,0)');
+      c.fillStyle = g;
+      c.fillRect(0, 0, w, h);
+    }),
+    blending: THREE.AdditiveBlending,
+    transparent: true,
+    depthWrite: false,
+    side: THREE.DoubleSide,
+  });
+  nozzleCoreMat = new THREE.MeshBasicMaterial({
+    color: '#ffffff',
+    blending: THREE.AdditiveBlending,
+    transparent: true,
+    opacity: 0.96,
+    depthWrite: false,
+  });
   brakeLightMat = new THREE.MeshBasicMaterial({ color: '#ff2424' });
+
+  // Shared Volumetric Cone Geometries for 4 Vertical Jets + Side RCS Plume
+  jetOuterGeo = new THREE.CylinderGeometry(0.11, 0.44, 1, 14, 1, true);
+  jetOuterGeo.translate(0, -0.5, 0); // Anchor cleanly at top nozzle (y=0) -> shoots down to y=-1!
+  jetCoreGeo = new THREE.CylinderGeometry(0.055, 0.21, 1, 10, 1, true);
+  jetCoreGeo.translate(0, -0.5, 0);
+  sideJetConeGeo = new THREE.CylinderGeometry(0.055, 0.36, 4.4, 12, 1, true);
+  sideJetConeGeo.rotateZ(PI / 2); // Align along -X axis
+  sideJetConeGeo.translate(-2.2, 0, 0);
+  groundDiscGeo = new THREE.PlaneGeometry(1, 1);
+  groundDiscGeo.rotateX(-PI / 2);
 }
 
 // =========================================================================
@@ -547,7 +700,53 @@ export interface KartUserData {
   driftFlames: THREE.Mesh[];
   jumpJets: THREE.Group[];
   sideJet: THREE.Group;
+  headlightFlare: THREE.Group;
   brakeBar: THREE.Object3D;
+}
+
+// World-Space Billowing Tarmac Ground-Impact Cold-Gas Cloud (stays flat on asphalt below hovering Roadster!)
+export function createGroundThrusterCloud(root: THREE.Object3D): THREE.Group {
+  ensureKartMaterials();
+  const group = addGroup(root);
+  const discA = new THREE.Mesh(groundDiscGeo!, groundCloudMat!);
+  discA.position.y = 0.08;
+  discA.scale.setScalar(5.8);
+  group.add(discA);
+
+  const discB = new THREE.Mesh(groundDiscGeo!, groundCloudMat!);
+  discB.position.y = 0.16;
+  discB.scale.setScalar(4.4);
+  group.add(discB);
+
+  // Raised billowing smoke puffs ringing the tarmac impact zone
+  const puffs: THREE.Mesh[] = [];
+  for (let i = 0; i < 6; i++) {
+    const ang = (i / 6) * PI * 2;
+    const puff = new THREE.Mesh(SHARED_GEO.plane, groundCloudMat!);
+    puff.position.set(cos(ang) * 1.45, 0.58 + (i % 2) * 0.24, sin(ang) * 1.45);
+    puff.rotation.y = ang + PI / 2;
+    puff.scale.set(2.35, 1.55, 1);
+    group.add(puff);
+    puffs.push(puff);
+  }
+
+  // Twin Crimson-White Backlit Glow Orbs shining through the billowing smoke (signature photo look!)
+  const glowGroup = addGroup(group, 0, 0.72, 0);
+  for (const gx of [-0.62, 0.62]) {
+    const g1 = new THREE.Mesh(SHARED_GEO.plane, crimsonGlowMat!);
+    g1.position.set(gx, 0, 0);
+    g1.scale.setScalar(1.65);
+    glowGroup.add(g1);
+    const g2 = new THREE.Mesh(SHARED_GEO.plane, crimsonGlowMat!);
+    g2.position.set(gx, 0, 0);
+    g2.rotation.y = PI / 2;
+    g2.scale.setScalar(1.65);
+    glowGroup.add(g2);
+  }
+
+  group.userData = { discA, discB, puffs, glowGroup };
+  group.visible = false;
+  return group;
 }
 
 function applyBlenderAssetsToKart(car: THREE.Group, id: number, chassisSlot: THREE.Group) {
@@ -812,28 +1011,60 @@ export function buildTeslariderKart(id: number, root: THREE.Object3D): THREE.Gro
     driftFlames.push(dfl);
   }
 
-  // SpaceX Roadster 4 Underbody Vertical Cold-Gas Thruster Jets (front-L/R, rear-L/R)!
+  // SpaceX Roadster 4 Volumetric Underbody Vertical Cold-Gas Thruster Columns (front-L/R, rear-L/R)!
+  // Each column has: outer billowing white vapor cone + bright Mach-diamond inner core + luminous underbody nozzle bulb!
   for (const k of [-1, 1]) {
-    for (const z of [-0.94, 0.96]) {
-      const jetGroup = addGroup(shell, k * 0.68, 0.14, z);
-      const p1 = addMesh(jetGroup, SHARED_GEO.plane, thrusterJetMat!, 0, -0.95, 0, 0.46, 1.9, 1);
-      const p2 = addMesh(jetGroup, SHARED_GEO.plane, thrusterJetMat!, 0, -0.95, 0, 0.46, 1.9, 1);
+    for (const z of [-1.0, 1.02]) {
+      const jetGroup = addGroup(shell, k * 0.70, 0.14, z);
+      const outerCone = new THREE.Mesh(jetOuterGeo!, thrusterVaporMat!);
+      jetGroup.add(outerCone);
+      const innerCore = new THREE.Mesh(jetCoreGeo!, thrusterJetMat!);
+      jetGroup.add(innerCore);
+      // Crossed vertical vapor sheets for ultra-crisp silhouette from every camera angle!
+      const p1 = addMesh(jetGroup, SHARED_GEO.plane, thrusterVaporMat!, 0, -0.5, 0, 0.66, 1.0, 1);
+      const p2 = addMesh(jetGroup, SHARED_GEO.plane, thrusterJetMat!, 0, -0.5, 0, 0.42, 1.0, 1);
       p2.rotation.y = PI / 2;
       void p1;
+      const nozzleBulb = addMesh(jetGroup, SHARED_GEO.sphere, nozzleCoreMat!, 0, -0.02, 0, 0.18, 0.12, 0.18);
+      void nozzleBulb;
       jetGroup.visible = false;
       jumpJets.push(jetGroup);
     }
   }
 
-  // SpaceX Side Horizontal Attitude-Control Cold-Gas Jet Plume!
-  const sideJet = addGroup(shell, -1.04, 0.42, 0.2);
-  const sj1 = addMesh(sideJet, SHARED_GEO.plane, sideGasJetMat!, -1.65, 0, 0, 3.3, 0.72, 1);
-  const sj2 = addMesh(sideJet, SHARED_GEO.plane, sideGasJetMat!, -1.65, 0, 0, 3.3, 0.72, 1);
+  // SpaceX Rear-Flank Horizontal Attitude-Control Cold-Gas Vapor Plume (matches photo's iconic sideways jet!)
+  const sideJet = addGroup(shell, -1.04, 0.44, -0.84);
+  const sCone = new THREE.Mesh(sideJetConeGeo!, sideGasVaporMat!);
+  sideJet.add(sCone);
+  const sj1 = addMesh(sideJet, SHARED_GEO.plane, sideGasVaporMat!, -2.25, 0, 0, 4.6, 0.98, 1);
+  const sj2 = addMesh(sideJet, SHARED_GEO.plane, sideGasJetMat!, -2.15, 0, 0, 4.2, 0.56, 1);
   sj2.rotation.x = PI / 2;
+  const sNozzle = addMesh(sideJet, SHARED_GEO.sphere, nozzleCoreMat!, -0.05, 0, 0, 0.16, 0.16, 0.16);
   void sj1;
+  void sNozzle;
   sideJet.visible = false;
 
-  car.userData = { driver, shell, tyres, helm, nitroFlames, driftFlames, jumpJets, sideJet, brakeBar } satisfies KartUserData;
+  // Blazing Cyber-LED Full-Width Front Headlight Overdrive Lightbar + Starburst Flares!
+  const headlightFlare = addGroup(shell, 0, 0.47, 1.98);
+  addMesh(headlightFlare, SHARED_GEO.plane, headlightFlareMat!, 0, 0, 0.02, 2.35, 0.52, 1);
+  for (const hx of [-0.66, 0.66]) {
+    const hOrb = addMesh(headlightFlare, SHARED_GEO.plane, headlightFlareMat!, hx, 0.03, 0.05, 0.92, 0.72, 1);
+    void hOrb;
+  }
+  headlightFlare.visible = false;
+
+  car.userData = {
+    driver,
+    shell,
+    tyres,
+    helm,
+    nitroFlames,
+    driftFlames,
+    jumpJets,
+    sideJet,
+    headlightFlare,
+    brakeBar,
+  } satisfies KartUserData;
 
   if (blenderChassisProto && blenderWheelProto) {
     applyBlenderAssetsToKart(car, id, chassisSlot);
@@ -859,6 +1090,7 @@ export function buildTeslariderKart(id: number, root: THREE.Object3D): THREE.Gro
 
 export function moodOf(a: RacerState, finishers: RacerState[], prizeList: RacerState[], order: RacerState[], raceTime: number, ready = false): string {
   if (a.done) return a === finishers[0] || prizeList.includes(a) ? 'joy' : 'happy';
+  if (a.tornadoTrap || a.tornadoPushBack > 0) return 'stun';
   if (a.reverse || a.flat) return 'cry';
   if (a.stun > 0 || a.spinOut > 0) return 'stun';
   if (a.hit > 0) return 'cry';
@@ -894,7 +1126,7 @@ export function animateKart(
   reduceMotion: boolean,
 ): string {
   const data = a.obj.userData as KartUserData;
-  const { driver, shell, tyres, helm, nitroFlames, driftFlames, jumpJets, sideJet, brakeBar } = data;
+  const { driver, shell, tyres, helm, nitroFlames, driftFlames, jumpJets, sideJet, headlightFlare, brakeBar } = data;
   const dData = driver.userData as {
     isBlenderDriver?: boolean;
     face: THREE.Mesh | null;
@@ -927,7 +1159,8 @@ export function animateKart(
     dData.ears[j].rotation.z = -k * (baseZ + (sad ? 0.35 : 0) + 0.08 * cos(stride));
   }
 
-  const steer = ready ? 0 : clamp(a.vx * 0.055 + trackTurn(course, a.s) * 0.34, -0.55, 0.55);
+  const avoidSteer = !ready && !a.done && a.steerTimer > 0 && a.recoil <= 0 ? a.steerDir * 0.42 : 0;
+  const steer = ready ? 0 : clamp(a.vx * 0.065 + avoidSteer + trackTurn(course, a.s) * 0.24, -0.62, 0.62);
   a.steerVisual += (steer - a.steerVisual) * 0.25;
   helm.rotation.z = -a.steerVisual * 1.75;
   dData.head.rotation.y += a.steerVisual * 0.46;
@@ -951,22 +1184,43 @@ export function animateKart(
 
   for (const w of tyres) {
     const flat = !!(a.flatMask & w.bit);
-    w.pivot.scale.set(flat ? 1.19 : 1, flat ? 0.58 : 1, 1);
-    w.pivot.position.y = flat ? 0.21 : 0.365;
-    w.pivot.rotation.y = w.front ? a.steerVisual : 0;
+    if (flat) {
+      // Visibly deflated, flattened & bulging flat tire dragging wobbling on its rim!
+      const bulge = 1 + 0.08 * sin(t * 28 + a.seed);
+      w.pivot.scale.set(1.42 * bulge, 0.40, 1.24 * bulge);
+      w.pivot.position.y = 0.145;
+      w.pivot.rotation.y = w.front ? a.steerVisual : 0;
+      w.pivot.rotation.z = w.side * (0.16 + 0.14 * sin(t * 24 + a.seed));
+    } else {
+      w.pivot.scale.set(1, 1, 1);
+      w.pivot.position.y = 0.365;
+      w.pivot.rotation.y = w.front ? a.steerVisual : 0;
+      w.pivot.rotation.z = 0;
+    }
     w.wheel.rotation.x = a.wheelAngle || 0;
   }
 
   const m = reduceMotion ? 0 : 1;
-  shell.position.y = m * (ready ? 0.01 * sin(t * 3 + a.id) : 0.012 * sin(a.s * 4.8) + 0.042 * a.hit * cos(t * 32));
-  shell.rotation.x = m * (a.boost > 0 || a.miniBoost > 0 ? -0.052 : a.drag > 0 || a.reverse > 0 || a.coastDecel ? 0.048 : 0);
-  shell.rotation.z = m * (-a.steerVisual * 0.12 + (mood === 'stun' ? 0.065 * sin(t * 32) : 0));
+  const impactPitch = a.hit > 0 ? clamp(a.hit * 0.14 * sin(t * 28), -0.18, 0.18) : 0;
+  const impactRoll = a.hit > 0 ? clamp(a.hit * 0.18 * cos(t * 24), -0.22, 0.22) : 0;
+  shell.position.y = m * (ready ? 0.01 * sin(t * 3 + a.id) : 0.012 * sin(a.s * 4.8) + 0.065 * a.hit * cos(t * 34));
+  shell.rotation.x =
+    m *
+    ((a.boost > 0 || a.miniBoost > 0 ? -0.055 : a.drag > 0 || a.reverse > 0 || a.coastDecel ? 0.055 : 0) +
+      impactPitch +
+      (a.recoil > 0 && a.v < 0 ? -0.09 : 0));
+  shell.rotation.z = m * (-a.steerVisual * 0.12 + impactRoll + (mood === 'stun' ? 0.075 * sin(t * 32) : 0));
 
   if (a.flat) {
     const stopped = a.flat > 0 && a.flatSide === 0;
-    shell.position.y -= stopped ? 0.125 : 0.072;
-    shell.rotation.z -= a.flatSide * (0.095 + 0.018 * m * sin(t * 31));
-    driver.rotation.z -= a.flatSide * 0.14;
+    const frontFlat = !!(a.flatMask & 10);
+    const rearFlat = !!(a.flatMask & 5);
+    // Pronounced chassis droop sagging heavily onto the deflated tire(s) with rhythmic limp wobble!
+    shell.position.y -= stopped ? 0.19 : 0.13 + 0.025 * m * Math.abs(sin(t * 19));
+    shell.rotation.z -= a.flatSide * (0.18 + 0.042 * m * sin(t * 26));
+    if (frontFlat && !rearFlat) shell.rotation.x += 0.085;
+    else if (rearFlat && !frontFlat) shell.rotation.x -= 0.085;
+    driver.rotation.z -= a.flatSide * 0.22;
   }
 
   const boosting = !ready && !a.done && a.boost > 0;
@@ -974,45 +1228,119 @@ export function animateKart(
   const pulse = 0.88 + 0.24 * sin(t * 48 + a.seed);
   for (const f of nitroFlames) {
     f.visible = boosting;
-    if (boosting) f.scale.set(0.44 * pulse, 2.35 * pulse, 1);
+    if (boosting) f.scale.set(0.58 * pulse, 3.35 * pulse, 1);
   }
   for (const f of driftFlames) {
     f.visible = miniBoosting;
-    if (miniBoosting) f.scale.set(0.36 * pulse, 1.55 * pulse, 1);
+    if (miniBoosting) f.scale.set(0.42 * pulse, 1.85 * pulse, 1);
   }
 
-  // SpaceX Cold-Gas Vertical Thrusters + Side Attitude Jet when airborne!
-  const airborne = !ready && (a.y > 0.08 || !!a.roll);
-  const thrustPower = airborne ? clamp(0.65 + (a.vy > 0 ? 0.55 : 0.15) + a.y * 0.28, 0.55, 1.75) : 0;
+  // =========================================================================
+  // v6.5 ENHANCED TESLA ROADSTER SPACEX COLD-GAS SKILL VISUALS (Reference Image Faithful!)
+  // Full 4-column tarmac-reaching cold-gas pillars + rear-flank RCS jet + blazing headlights + billowing tarmac cloud!
+  // =========================================================================
+  const fullHoverSkill = !ready && !a.tornadoTrap && (!!a.roll || (a.y > 0.22 && (a.miniBoost > 0 || a.boost > 0)));
+  const boostHoverWash = !ready && !a.tornadoTrap && !fullHoverSkill && (boosting || (miniBoosting && a.y < 0.22));
+  const showThrusters = fullHoverSkill || boostHoverWash;
+
+  if (boostHoverWash && !reduceMotion) {
+    // Subtle magnetic cold-gas hover lift during ground Roadster Nitro Boost!
+    shell.position.y += boosting ? 0.14 : 0.06;
+  }
+
+  // Dynamically extend all 4 vertical columns cleanly ALL THE WAY DOWN to the tarmac!
+  const groundReach = fullHoverSkill ? clamp(a.y / Math.max(0.45, size) + 0.55, 1.65, 6.2) : boosting ? 0.85 : 0.45;
+  const jetRadiusScale = fullHoverSkill ? 1.18 : boosting ? 0.78 : 0.56;
   for (let j = 0; j < jumpJets.length; j++) {
     const jet = jumpJets[j];
-    jet.visible = airborne;
-    if (airborne) {
-      const flicker = 0.86 + 0.28 * sin(t * 62 + a.seed + j * 1.7);
-      jet.scale.set(0.85 + 0.25 * flicker, thrustPower * flicker, 0.85 + 0.25 * flicker);
+    jet.visible = showThrusters;
+    if (showThrusters) {
+      const flicker = 0.88 + 0.24 * sin(t * 64 + a.seed + j * 1.9);
+      jet.scale.set(jetRadiusScale * flicker, groundReach * (0.94 + 0.12 * flicker), jetRadiusScale * flicker);
     }
   }
-  sideJet.visible = airborne;
-  if (airborne) {
-    const sFlicker = 0.8 + 0.35 * sin(t * 48 + a.seed);
+
+  // Prominent Horizontal Rear-Flank RCS Cold-Gas Plume!
+  const showSideJet = fullHoverSkill || boosting;
+  sideJet.visible = showSideJet;
+  if (showSideJet) {
+    const sFlicker = 0.84 + 0.32 * sin(t * 52 + a.seed);
     const sDir = a.vx >= 0 ? -1 : 1;
+    const lenMul = fullHoverSkill ? 1.18 : 0.82;
     sideJet.position.x = sDir * 1.04;
-    sideJet.scale.set(sDir * sFlicker, 0.75 + 0.25 * sFlicker, 0.85);
+    sideJet.scale.set(sDir * lenMul * sFlicker, (0.85 + 0.25 * sFlicker) * lenMul, 0.95);
+  }
+
+  // Blazing Cyber-LED Full-Width Front Headlight Overdrive Flare!
+  if (headlightFlare) {
+    const flareOn = fullHoverSkill || boosting || miniBoosting;
+    headlightFlare.visible = flareOn;
+    if (flareOn) {
+      const fPulse = fullHoverSkill ? 1.12 + 0.18 * sin(t * 36 + a.seed) : 0.85 + 0.15 * sin(t * 30);
+      headlightFlare.scale.set(fPulse, fPulse, 1);
+    }
+  }
+
+  // Dedicated World-Ground Billowing Tarmac Smoke Carpet directly beneath the 4 vertical columns!
+  const groundCloud = a.shadow?.userData?.groundCloud as THREE.Group | undefined;
+  if (groundCloud) {
+    const cloudOn = fullHoverSkill || boosting;
+    groundCloud.visible = cloudOn;
+    if (cloudOn) {
+      trackPoint(course, a.x, a.s, 0.04, groundCloud.position);
+      groundCloud.rotation.y = trackYaw(course, a.s);
+      const cd = groundCloud.userData as {
+        discA: THREE.Mesh;
+        discB: THREE.Mesh;
+        puffs: THREE.Mesh[];
+        glowGroup: THREE.Group;
+      };
+      const baseCloud = fullHoverSkill ? 1.15 + clamp(a.y * 0.16, 0, 0.45) : 0.72;
+      const cPulse = 0.94 + 0.12 * sin(t * 24 + a.seed);
+      groundCloud.scale.setScalar(baseCloud * size * cPulse);
+      cd.discA.rotation.y = t * 1.4 + a.seed;
+      cd.discB.rotation.y = -t * 1.9 + a.seed;
+      for (let pi = 0; pi < cd.puffs.length; pi++) {
+        const pf = cd.puffs[pi];
+        const pfPulse = 0.86 + 0.24 * sin(t * 16 + pi * 1.3 + a.seed);
+        pf.scale.set(2.35 * pfPulse, (fullHoverSkill ? 1.75 : 1.05) * pfPulse, 1);
+      }
+      cd.glowGroup.visible = fullHoverSkill;
+      if (fullHoverSkill) {
+        const gPulse = 0.88 + 0.28 * sin(t * 42 + a.seed);
+        cd.glowGroup.scale.setScalar(gPulse);
+      }
+    }
   }
 
   // Brake light glows brightly during post-finish braking deceleration too!
   brakeBar.visible = !ready && (a.coastDecel || a.drag > 0 || a.reverse > 0 || a.wallGrind > 0 || a.flat > 0);
 
   a.obj.scale.setScalar(size);
-  trackPoint(course, a.x, a.s, a.y + 0.016, a.obj.position);
+  trackPoint(course, a.x, a.s, Math.max(0, a.y) + 0.045, a.obj.position);
   const heading = ready ? trackYaw(course, a.s) : computeCarHeading(course, a);
   a.obj.rotation.order = 'YXZ';
   a.obj.rotation.set(-Math.atan(trackSlope(course, a.s)), heading, Math.atan(trackBank(course, a.s)));
 
-  if (a.halo) a.halo.visible = !!a.roll;
+  if (a.halo) {
+    a.halo.visible = !!a.roll;
+    if (a.roll) {
+      a.halo.scale.setScalar(2.05 + 0.18 * sin(t * 16));
+      a.halo.rotation.z = t * 8;
+    }
+  }
   if (a.roll && !reduceMotion) {
-    a.obj.rotation.y += 2 * PI * smooth(a.spinProgress);
-    a.obj.rotation.z += 0.26 * sin(2 * PI * a.spinProgress);
+    // SpaceX Hover 360° Yaw Spin — keeps all 4 roaring vertical cold-gas pillars blasting straight into the tarmac cloud!
+    const u = smooth(a.spinProgress);
+    a.obj.rotation.y += 2 * PI * u;
+    a.obj.rotation.z += 0.18 * sin(2 * PI * a.spinProgress);
+    a.obj.rotation.x -= 0.22 * sin(PI * a.spinProgress);
+  }
+  if (a.tornadoTrap && !reduceMotion) {
+    // Dramatic swirling & banked vortex suction rotation inside Blue/Black Tornado!
+    a.obj.rotation.y += a.tornadoTrap.angle * (a.tornadoTrap.variant === 'black' ? 1.45 : 1.0);
+    a.obj.rotation.z += 0.42 * sin(a.tornadoTrap.angle * 0.7);
+    a.obj.rotation.x += 0.34 * cos(a.tornadoTrap.angle * 0.6);
   }
   if (a.spinOut > 0 && !reduceMotion) {
     a.obj.rotation.y += a.spinDir * a.spinOut * 11.5;
@@ -1028,8 +1356,12 @@ export function animateKart(
     a.obj.rotation.z -= a.iceSlip * 0.16;
   }
   if (a.slide > 0 && !reduceMotion) {
-    const slip = 1 - a.slide / Math.max(0.01, a.slideMax);
-    a.obj.rotation.z += a.skid * 0.14 * sin(PI * slip);
+    // Vivid damped fishtail yaw + body-roll wobble when rear-ended or slipping forward!
+    const decay = clamp(a.slide / Math.max(0.01, a.slideMax), 0, 1);
+    const wave = sin(t * 26 + a.seed);
+    a.obj.rotation.y += a.skid * 0.34 * decay * wave;
+    a.obj.rotation.z += a.skid * 0.24 * decay * wave;
+    a.obj.rotation.x -= 0.075 * decay;
   }
   if (a.y > 0 && !reduceMotion) {
     a.obj.rotation.x -= clamp(a.vy * 0.038, -0.28, 0.3);
@@ -1046,6 +1378,7 @@ export function animateKart(
 
 export function computeCarHeading(course: CourseConfig, a: RacerState): number {
   const vz = Math.abs(a.v) < 0.25 ? 0.25 : a.reverse ? Math.abs(a.v) : a.v;
-  const localYaw = Math.atan2(a.vx, Math.max(2.8, vz));
+  const effVx = Math.abs(a.vx) < 0.08 ? 0 : a.vx;
+  const localYaw = Math.atan2(effVx, Math.max(2.8, vz));
   return trackYaw(course, a.s) + localYaw;
 }

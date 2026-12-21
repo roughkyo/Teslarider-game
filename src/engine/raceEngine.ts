@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import type {
   CameraViewMode,
   HudSnapshot,
+  MaxRaceTimeSec,
   MusicStyle,
   ObstacleEntity,
   PadEntity,
@@ -15,11 +16,13 @@ import type {
 } from '@/types/game';
 import {
   COURSES,
+  DIFFICULTY_META,
   DRIVERS,
   LENGTH,
   bodySize,
   clamp,
   dividerX,
+  formatLimitKorean,
   getTrackBounds,
   nearestStationToWorld,
   trackBank,
@@ -28,13 +31,17 @@ import {
   trackYaw,
 } from './tracks';
 import { SHARED_GEO, addMesh, makeCanvasTexture } from './geometry';
-import { animateKart, buildTeslariderKart, moodLabel, moodOf } from './kartBuilder';
+import { animateKart, buildTeslariderKart, createGroundThrusterCloud, moodLabel, moodOf } from './kartBuilder';
 import { type OccluderEntry, buildCourseTrack } from './trackBuilder';
 import {
   type PhysicsContext,
+  coneElevation,
+  coneWarning,
   flatLabel,
   reverseLabel,
   stepPhysics,
+  tirePos,
+  tornadoPos,
   trapX,
   wheelAngle,
 } from './physics';
@@ -142,6 +149,8 @@ export class RaceEngine {
   private skillLevel: SkillLevel = 2;
   private speedMul = 1;
   private slowMoEnabled = true;
+  private maxTimeSec: MaxRaceTimeSec = 90; // Default 1분 30초!
+  private timedOut = false;
   private pickMode: PickMode = 'first';
   private pickQuantity = 1;
 
@@ -184,6 +193,8 @@ export class RaceEngine {
   private photoUntil = 0;
   private nextDuel = 0;
   private celebrate = 0;
+  private recordHoldAfterResult = 0;
+  private lastHudSnapshot: HudSnapshot | null = null;
   private zoom = 0;
   private stormAt = 5;
   private stormCount = 0;
@@ -203,6 +214,8 @@ export class RaceEngine {
   private decisiveApplausePlayed = false;
 
   private confettiPieces: ConfettiPiece[] = [];
+  private finishFxTimer = 0;
+  private fireworkTimer = 0;
   private shadowMat: THREE.MeshBasicMaterial;
   private fieldGeo = new THREE.SphereGeometry(1.55, 22, 16);
   private fieldMat = new THREE.MeshBasicMaterial({ color: '#58ffe8', transparent: true, opacity: 0.26, wireframe: true });
@@ -303,9 +316,15 @@ export class RaceEngine {
     cancelAnimationFrame(this.rafId);
     window.removeEventListener('resize', this.handleResize);
     document.removeEventListener('visibilitychange', this.handleVisibility);
+    if (this.recorder.state.active) this.recorder.stop();
     this.audio.stopRaceMusic();
     this.audio.stopFinishClip();
     for (const r of this.ownedResources) r.dispose();
+    this.fieldGeo.dispose();
+    this.fieldMat.dispose();
+    this.haloMat.dispose();
+    this.shadowMat.map?.dispose();
+    this.shadowMat.dispose();
     this.renderer.dispose();
   }
 
@@ -341,6 +360,7 @@ export class RaceEngine {
   // =========================================================================
   public setCourse(idx: number) {
     this.courseIndex = ((idx % COURSES.length) + COURSES.length) % COURSES.length;
+    this.maxTimeSec = DIFFICULTY_META[COURSES[this.courseIndex].difficulty].defaultSec;
     this.audio.preloadCourseBgm(this.courseIndex);
     this.audio.courseToneOffset = COURSES[this.courseIndex].toneOffset;
     this.spot = null;
@@ -374,6 +394,11 @@ export class RaceEngine {
 
   public setSlowMo(on: boolean) {
     this.slowMoEnabled = on;
+  }
+
+  public setMaxTimeSec(sec: MaxRaceTimeSec) {
+    this.maxTimeSec = sec;
+    this.pushHud(true);
   }
 
   public setPickConfig(mode: PickMode, qty: number) {
@@ -475,11 +500,15 @@ export class RaceEngine {
     this.audio.stopFinishClip();
     this.prepareRacers(this.currentLabels, true);
     this.phase = 'count';
-    this.countdown = 3.0;
+    this.countdown = 3.06;
     this.lastCountBeep = 4;
+    this.finishFxTimer = 0;
+    this.fireworkTimer = 0;
     this.cueText = '3';
     this.cueNote = false;
     this.confettiPieces = [];
+    // Immediately kick off theme-matched Finish Line celebration FX (petals/confetti/snow/fireworks) right on game start!
+    this.stepThemeCelebrationFx(0.1, true);
     this.pushHud(true);
   }
 
@@ -508,6 +537,36 @@ export class RaceEngine {
     this.pipRacer = null;
     this.pipUntil = 0;
     this.decisiveApplausePlayed = false;
+    this.timedOut = false;
+    for (const o of this.obstacles) {
+      o.hitAnim = 0;
+      o.dynReady = false;
+      if (o.kind === 'B' || o.kind === 'G') o.obj.scale.setScalar(1);
+      if (o.kind === 'P') {
+        o.obj.rotation.x = 0;
+        o.obj.rotation.z = 0;
+      }
+      if (o.kind === 'V') {
+        o.hp = o.maxHp ?? 3;
+        o.breakAnim = 0;
+        o.obj.visible = !!this.skillLevel;
+        const pivot = o.obj.userData.revPivot as THREE.Object3D | undefined;
+        if (pivot) {
+          pivot.visible = true;
+          pivot.position.set(0, 0, 0);
+          pivot.rotation.set(0, 0, 0);
+          pivot.scale.setScalar(1);
+        }
+        const c1 = o.obj.userData.crackStage1 as THREE.Object3D | undefined;
+        const c2 = o.obj.userData.crackStage2 as THREE.Object3D | undefined;
+        if (c1) c1.visible = false;
+        if (c2) c2.visible = false;
+        const pips = o.obj.userData.hpPips as THREE.Mesh[] | undefined;
+        if (pips) pips.forEach((p) => { p.visible = true; });
+      }
+    }
+    this.recordHoldAfterResult = 0;
+    if (this.recorder.state.active) this.recorder.stop();
     this.prepareRacers(this.currentLabels, false);
     this.pushHud(true);
   }
@@ -616,7 +675,7 @@ export class RaceEngine {
     this.particles.clear();
     this.finishers = [];
     this.prizeList = [];
-    this.raceTime = this.realTime = this.acc = this.zoom = this.highlight = this.celebrate = 0;
+    this.raceTime = this.realTime = this.acc = this.zoom = this.highlight = this.celebrate = this.recordHoldAfterResult = 0;
     this.lastHighlight = -9;
     this.slowRate = 1;
     this.photoUntil = this.nextDuel = this.reportEnd = this.reportPriority = this.impactEnd = 0;
@@ -630,6 +689,34 @@ export class RaceEngine {
     this.pipRacer = null;
     this.pipUntil = 0;
     this.decisiveApplausePlayed = false;
+    this.timedOut = false;
+    for (const o of this.obstacles) {
+      o.hitAnim = 0;
+      o.dynReady = false;
+      if (o.kind === 'B' || o.kind === 'G') o.obj.scale.setScalar(1);
+      if (o.kind === 'P') {
+        o.obj.rotation.x = 0;
+        o.obj.rotation.z = 0;
+      }
+      if (o.kind === 'V') {
+        o.hp = o.maxHp ?? 3;
+        o.breakAnim = 0;
+        o.obj.visible = !!this.skillLevel;
+        const pivot = o.obj.userData.revPivot as THREE.Object3D | undefined;
+        if (pivot) {
+          pivot.visible = true;
+          pivot.position.set(0, 0, 0);
+          pivot.rotation.set(0, 0, 0);
+          pivot.scale.setScalar(1);
+        }
+        const c1 = o.obj.userData.crackStage1 as THREE.Object3D | undefined;
+        const c2 = o.obj.userData.crackStage2 as THREE.Object3D | undefined;
+        if (c1) c1.visible = false;
+        if (c2) c2.visible = false;
+        const pips = o.obj.userData.hpPips as THREE.Mesh[] | undefined;
+        if (pips) pips.forEach((p) => { p.visible = true; });
+      }
+    }
 
     const positions = Array.from(names.keys());
     if (randomSlots) shuffleArr(positions);
@@ -643,6 +730,7 @@ export class RaceEngine {
 
       const shadow = addMesh(this.actorsGroup, SHARED_GEO.plane, this.shadowMat, 0, 0, 0, 2.45 * 0.8, 1.56 * 0.8, 1);
       shadow.rotation.x = -PI / 2;
+      shadow.userData.groundCloud = createGroundThrusterCloud(this.actorsGroup);
 
       const field = new THREE.Mesh(this.fieldGeo, this.fieldMat);
       field.position.y = 0.85;
@@ -671,6 +759,8 @@ export class RaceEngine {
         vx: 0,
         wheelAngle: 0,
         steerVisual: 0,
+        steerDir: 0,
+        steerTimer: 0,
         driftCharge: 0,
         drifting: 0,
         spinOut: 0,
@@ -710,6 +800,9 @@ export class RaceEngine {
         iceSlip: 0,
         stuckTime: 0,
         stuckRefS: 0,
+        tornadoTrap: null,
+        tornadoPushBack: 0,
+        roadsterCool: 0,
         recoil: 0,
         safeUntil: 0,
         bodyCool: 0,
@@ -763,7 +856,7 @@ export class RaceEngine {
     if (this.phase === 'count') {
       this.countdown -= rawDt;
       const secInt = Math.ceil(this.countdown);
-      if (secInt < this.lastCountBeep && secInt >= 1) {
+      if (secInt < this.lastCountBeep && secInt >= 1 && secInt <= 3) {
         this.lastCountBeep = secInt;
         this.audio.playCountdown(secInt);
         this.cueText = String(secInt);
@@ -773,10 +866,14 @@ export class RaceEngine {
         this.phase = 'running';
         this.audio.playCountdown(0);
         this.audio.startRaceMusic();
-        this.cueText = 'GO!';
+        this.cueText = 'START!';
         this.cueNote = false;
+        // Grand opening theme-matched celebration burst at BOTH Start Gate & Finish Line!
+        this.stepThemeCelebrationFx(0.1, true);
         this.pushHud(true);
       }
+      this.stepThemeCelebrationFx(rawDt, false);
+      this.particles.update(rawDt);
     } else if (this.phase === 'running') {
       this.realTime += rawDt;
       this.highlight = Math.max(0, this.highlight - rawDt);
@@ -792,37 +889,186 @@ export class RaceEngine {
         this.acc -= step;
         loops++;
       }
+      this.stepThemeCelebrationFx(rawDt, false);
       this.particles.update(rawDt * this.slowRate);
 
-      // Update adaptive racing music tension (NEVER slows down during slow-mo!)
+      // Update adaptive racing music BPM acceleration (speeds up near finish line & final 20s!)
       const lead = this.order[Math.min(this.finishers.length, Math.max(0, this.order.length - 1))];
       const next = this.order[this.finishers.length + 1];
       const close = !!(lead && next && lead.s > 24 && lead.s - next.s < 2.2);
-      this.audio.updateTension(lead ? lead.s / LENGTH : 0, close);
+      const timeRem = Math.max(0, this.maxTimeSec - this.raceTime);
+      const timePressure = timeRem < 20 ? (20 - timeRem) / 20 : 0;
+      const leaderProg = this.finishers.length > 0 ? Math.max(0.86, (lead?.s || 0) / LENGTH) : (lead?.s || 0) / LENGTH;
+      this.audio.updateTension(leaderProg, close, timePressure);
+
+      // v6.2: Max Race Time Cutoff (1분 30초 / 1분 45초 / 2분) — lock current standings immediately!
+      if (this.phase === 'running' && this.raceTime >= this.maxTimeSec) {
+        this.finishByTimeout();
+      }
     } else if (this.phase === 'celebrating') {
       this.realTime += rawDt;
       this.celebrate -= rawDt;
-      // Keep running gentle coasting physics during celebration so last cars brake smoothly to a stop!
-      const physCtx = this.buildPhysicsCtx();
-      stepPhysics(physCtx, Math.min(rawDt, 1 / 60));
-      this.syncBackPhysicsCtx(physCtx);
+      // Keep running gentle coasting physics on normal completion (skip on timeout so locked ranks never change!)
+      if (!this.timedOut) {
+        const physCtx = this.buildPhysicsCtx();
+        stepPhysics(physCtx, Math.min(rawDt, 1 / 60));
+        this.syncBackPhysicsCtx(physCtx);
+      }
+      this.stepThemeCelebrationFx(rawDt, false);
       this.particles.update(rawDt);
       if (this.celebrate <= 0) {
         this.phase = 'result';
-        if (this.recorder.state.active) this.recorder.stop();
         this.pushHud(true);
+        // v5.0 Requirement #6: Keep recording for 3.8s ON the Full Final Results board (1st ~ Last Place)!
+        if (this.recorder.state.active) {
+          this.recordHoldAfterResult = 3.8;
+        }
+      }
+    } else if (this.phase === 'result' && this.recordHoldAfterResult > 0) {
+      this.particles.update(rawDt);
+      this.recordHoldAfterResult -= rawDt;
+      if (this.recordHoldAfterResult <= 0) {
+        this.recordHoldAfterResult = 0;
+        if (this.recorder.state.active) this.recorder.stop();
       }
     }
 
-    // Animate Obstacles & Pickups (using local rotorBar & curved track positions!)
+    // Animate Obstacles, Real Physical Impact Reactions (Bumper Pop, Pin Wobble, Dynamic Tire Roll/Ricochet) & Pickups!
     for (const o of this.obstacles) {
+      const ha = o.hitAnim || 0;
       if (o.kind === 'R') {
         const bar = o.obj.userData.rotorBar as THREE.Object3D | undefined;
-        if (bar) bar.rotation.y = wheelAngle(o, this.raceTime);
-        else o.obj.rotation.y = wheelAngle(o, this.raceTime);
+        const shudder = ha > 0 ? sin(ha * 26) * ha * 0.08 : 0;
+        if (bar) bar.rotation.y = wheelAngle(o, this.raceTime) + shudder;
+        else o.obj.rotation.y = wheelAngle(o, this.raceTime) + shudder;
+      } else if (o.kind === 'B') {
+        // Real Pinball Bumper Pop-Pulse scale expansion on impact!
+        const pop = ha > 0 ? 1 + 0.36 * sin(ha * PI * 1.5) * ha : 1;
+        o.obj.scale.set(pop, 1 - (pop - 1) * 0.35, pop);
+      } else if (o.kind === 'P') {
+        // Real Spring-Mounted Pin/Bollard Tilt Wobble away from exact impact vector!
+        if (ha > 0) {
+          const sway = sin(ha * PI * 3.0) * ha * 0.62;
+          o.obj.rotation.z = -(o.hitDirX || 0) * sway;
+          o.obj.rotation.x = (o.hitDirZ || 0) * sway;
+        } else {
+          o.obj.rotation.z = 0;
+          o.obj.rotation.x = 0;
+        }
+      } else if (o.kind === 'C') {
+        // Pop-Up Safety Traffic Cone (라바콘): slides smoothly up from under the asphalt & back down!
+        const lift = o.obj.userData.coneLift as THREE.Object3D | undefined;
+        const ring = o.obj.userData.coneHatchRing as THREE.Mesh | undefined;
+        const elev = coneElevation(o, this.phase === 'ready' ? tSec * 0.65 : this.raceTime);
+        if (lift) {
+          lift.visible = elev > 0.02;
+          lift.position.y = -0.84 * (1 - elev);
+          lift.scale.y = clamp(0.18 + elev * 0.82, 0.05, 1.0);
+          if (ha > 0) {
+            const sway = sin(ha * PI * 3.0) * ha * 0.48;
+            lift.rotation.z = -(o.hitDirX || 0) * sway;
+            lift.rotation.x = (o.hitDirZ || 0) * sway;
+          } else {
+            lift.rotation.z = 0;
+            lift.rotation.x = 0;
+          }
+        }
+        if (ring) {
+          const warn = coneWarning(o, this.phase === 'ready' ? tSec * 0.65 : this.raceTime);
+          const pulse = warn ? 1.0 + 0.16 * sin(tSec * 18) : elev > 0.35 ? 1.06 : 0.92;
+          ring.scale.set(0.56 * pulse, 0.56 * pulse, 1);
+        }
       } else if (o.kind === 'G') {
         const gx = trapX(o, this.raceTime, course.id);
         trackPoint(course, gx, o.s, 0, o.obj.position);
+        const pop = ha > 0 ? 1 + 0.14 * sin(ha * PI * 2) * ha : 1;
+        o.obj.scale.setScalar(pop);
+      } else if (o.kind === 'W') {
+        const tp = tirePos(o, this.raceTime, course);
+        trackPoint(course, tp.x, tp.s, tp.y, o.obj.position);
+        // Orient tire along its real dynamic velocity vector (tilts when ricocheting off karts/walls!)
+        const dynAngle = Math.atan2(o.dynVx ?? 0, Math.abs(o.dynVs ?? o.spin) + 2.5);
+        o.obj.rotation.order = 'YXZ';
+        o.obj.rotation.set(0, trackYaw(course, tp.s) - dynAngle * 0.7, (o.dynVx ?? 0) * 0.045);
+        const spinVal = o.dynSpin !== undefined ? o.dynSpin : -this.raceTime * 11.5 - o.phase;
+        const tm = o.obj.userData.tireMesh as THREE.Object3D | undefined;
+        if (tm && tm !== o.obj) {
+          tm.rotation.x = spinVal;
+        } else {
+          o.obj.rotation.x = spinVal;
+        }
+      } else if (o.kind === 'N') {
+        const np = tornadoPos(o, this.raceTime, course);
+        trackPoint(course, np.x, np.s, 0, o.obj.position);
+        const nm = o.obj.userData.tornadoMesh as THREE.Object3D | undefined;
+        const spinRate = o.variant === 'black' ? 11.5 : 7.8;
+        if (nm && nm !== o.obj) {
+          nm.rotation.y = tSec * spinRate + o.phase;
+        } else {
+          o.obj.rotation.y = tSec * spinRate + o.phase;
+        }
+        if (this.phase === 'running' && Math.random() < 0.25) {
+          const ang = tSec * 9 + o.phase;
+          const wp = trackPoint(course, np.x + cos(ang) * 0.9, np.s + sin(ang) * 0.9, 0.7 + Math.random() * 1.6);
+          this.particles.emitWindStreak(wp, -sin(ang) * 1.2, cos(ang) * 1.2, 1);
+        }
+      } else if (o.kind === 'V') {
+        // v7.2 Destructible Reverse Barrier visual feedback: progressive lean, jagged cracks, HP pips & dramatic collapse!
+        const hp = o.hp ?? o.maxHp ?? 3;
+        const pivot = o.obj.userData.revPivot as THREE.Object3D | undefined;
+        const pips = o.obj.userData.hpPips as THREE.Mesh[] | undefined;
+        const c1 = o.obj.userData.crackStage1 as THREE.Object3D | undefined;
+        const c2 = o.obj.userData.crackStage2 as THREE.Object3D | undefined;
+        if (hp <= 0) {
+          o.breakAnim = Math.min(1, (o.breakAnim ?? 0.001) + rawDt * 2.45);
+          const b = o.breakAnim;
+          if (pivot) {
+            pivot.visible = b < 0.99;
+            pivot.rotation.x = b * 1.48;
+            pivot.rotation.z = (o.hitDirX || 0.4) * b * 0.62;
+            pivot.position.y = -b * 0.36;
+            const sc = Math.max(0.01, 1 - b * 0.72);
+            pivot.scale.set(1 + b * 0.14, sc, sc);
+          }
+          if (pips) pips.forEach((p) => { p.visible = false; });
+        } else if (pivot) {
+          pivot.visible = true;
+          const dmg = (o.maxHp ?? 3) - hp; // 0 = intact, 1 = cracked, 2 = critical
+          const shudder = ha > 0 ? sin(ha * PI * 4.5) * ha * 0.24 : 0;
+          const baseLean = dmg === 0 ? 0 : dmg === 1 ? 0.15 : 0.32;
+          const baseTilt = dmg === 2 ? 0.11 + 0.04 * sin(tSec * 18) : dmg === 1 ? -0.05 : 0;
+          pivot.rotation.x = baseLean + shudder;
+          pivot.rotation.z = baseTilt - (o.hitDirX || 0) * shudder * 0.8;
+          pivot.position.y = dmg === 2 ? -0.06 : 0;
+          const pop = ha > 0 ? 1 + 0.12 * sin(ha * PI * 2) * ha : 1;
+          pivot.scale.set(pop, 1 - dmg * 0.04, pop);
+          if (c1) c1.visible = dmg >= 1;
+          if (c2) c2.visible = dmg >= 2;
+          if (pips) {
+            for (let pi = 0; pi < pips.length; pi++) {
+              pips[pi].visible = pi < hp;
+              if (hp === 1 && pi === 0) {
+                const blink = 0.85 + 0.3 * sin(tSec * 22);
+                pips[pi].scale.setScalar(blink);
+              } else {
+                pips[pi].scale.setScalar(1);
+              }
+            }
+          }
+        }
+      } else if (o.kind === 'F') {
+        const blades = o.obj.userData.fanBlades as THREE.Object3D | undefined;
+        if (blades) blades.rotation.z = tSec * 14.5 + o.phase;
+        if (this.phase === 'running' && Math.random() < 0.22) {
+          const w = trackWidth(course, o.s);
+          const ws = o.s + (Math.random() - 0.5) * 18;
+          const wx = o.x * (w - 0.4);
+          const wp = trackPoint(course, wx, ws, 0.45 + Math.random() * 1.1);
+          const yaw = trackYaw(course, ws);
+          const rx = cos(yaw);
+          const rz = -sin(yaw);
+          this.particles.emitWindStreak(wp, -o.x * rx * 1.9, -o.x * rz * 1.9, 1);
+        }
       }
     }
     for (const p of this.pads) {
@@ -904,7 +1150,13 @@ export class RaceEngine {
     this.drawMinimap();
 
     if (this.recorder.state.active) {
-      this.recorder.captureComposite(this.worldCanvas, this.labelsCanvas, this.fxCanvas);
+      this.recorder.captureComposite(
+        this.worldCanvas,
+        this.labelsCanvas,
+        this.fxCanvas,
+        this.mapCanvas,
+        this.lastHudSnapshot,
+      );
     }
 
     if (nowMs - this.lastHudPushMs >= 55) {
@@ -1041,6 +1293,8 @@ export class RaceEngine {
         onWatchBattles: (before, crossings) => this.watchBattles(before, crossings),
         onRaceCalls: (prevLeader, crossings) => {
           if (crossings.length) {
+            // Grand theme celebration salvo at finish line as racers cross!
+            this.stepThemeCelebrationFx(0.1, true);
             // Check exact decisive moment per PickMode to fire whistle + crowd applause!
             const total = this.racers.length;
             const q = clamp(this.pickQuantity, 1, Math.max(1, total));
@@ -1126,6 +1380,46 @@ export class RaceEngine {
     };
   }
 
+  private finishByTimeout() {
+    if (this.phase !== 'running') return;
+    this.timedOut = true;
+    // Lock current live standings exactly as they stand at timeout (finished racers first, then by distance s!)
+    this.order = this.racers
+      .slice()
+      .sort((u, v) => (u.done && v.done ? u.done - v.done : u.done ? -1 : v.done ? 1 : v.s - u.s));
+    this.finishers = this.order.slice();
+    for (const a of this.racers) {
+      a.tornadoTrap = null;
+      a.tornadoPushBack = 0;
+      a.boost = a.miniBoost = a.driftCharge = a.drifting = 0;
+      a.v *= 0.35;
+      a.vx *= 0.35;
+    }
+    this.prizeList = this.selectPrizes();
+    this.spot = null;
+    this.watch = null;
+    this.pipRacer = null;
+    this.pipUntil = 0;
+    this.cueText = 'TIME UP!';
+    this.cueNote = false;
+    this.slowRate = 1;
+    this.phase = 'celebrating';
+    this.celebrate = 1.65;
+    if (!this.confettiPieces.length) this.spawnConfetti();
+    this.audio.playEndWhistle();
+    if (!this.decisiveApplausePlayed) {
+      this.decisiveApplausePlayed = true;
+      this.audio.playFinishCelebration(true);
+    } else {
+      this.audio.stopRaceMusic();
+    }
+    this.reportText = '⏱️ 최대 제한 시간 종료 · 현재 순위 확정!';
+    this.reportMode = 'alarm';
+    this.reportPriority = 5;
+    this.reportEnd = this.realTime + 2.5;
+    this.pushHud(true);
+  }
+
   private syncBackPhysicsCtx(ctx: PhysicsContext) {
     this.raceTime = ctx.raceTime;
     this.order = ctx.order;
@@ -1182,7 +1476,7 @@ export class RaceEngine {
     if (!this.slowMoEnabled) {
       this.highlight = this.photoUntil = 0;
       this.slowRate = 1;
-      this.cueText = this.realTime < 0.65 ? 'GO!' : '';
+      this.cueText = this.realTime < 0.75 ? 'START!' : '';
       this.cueNote = false;
       return;
     }
@@ -1218,7 +1512,7 @@ export class RaceEngine {
         : this.highlight > 0
           ? `하이라이트 · ${this.eventName}`
           : '';
-    this.cueText = reason ? `${reason}  ×${this.slowRate.toFixed(2)}` : this.realTime < 0.65 ? 'GO!' : '';
+    this.cueText = reason ? `${reason}  ×${this.slowRate.toFixed(2)}` : this.realTime < 0.75 ? 'START!' : '';
     this.cueNote = !!reason;
   }
 
@@ -1230,6 +1524,7 @@ export class RaceEngine {
     const W = this.widthPx;
     const H = this.heightPx;
     ctx.clearRect(0, 0, W, H);
+    if (this.phase === 'result') return;
 
     if (this.phase === 'running' && hero && !this.reduceMotion) {
       const intensity = hero.boost > 0 ? 1 : hero.miniBoost > 0 ? 0.65 : hero.v > 14 ? (hero.v - 14) / 8 : 0;
@@ -1326,13 +1621,135 @@ export class RaceEngine {
     }
   }
 
+  // =========================================================================
+  // v6.6 THEME-SPECIFIC 3D FINISH-LINE & RACE-START CELEBRATION FX!
+  // Petals (꽃가루), Paper Confetti (종이가루), Snowflakes (눈송이), 3D Fireworks (폭죽) per map theme!
+  // =========================================================================
+  private stepThemeCelebrationFx(dt: number, burst: boolean) {
+    if (this.reduceMotion) return;
+    const course = COURSES[this.courseIndex];
+    const theme = course.theme;
+    const finishCenter = trackPoint(course, 0, LENGTH + 0.6, 5.2);
+    const startCenter = trackPoint(course, 0, 10.5, 4.8);
+    const showStartSalute = this.phase === 'count' || (this.phase === 'running' && this.realTime < 4.2);
+
+    const emitAt = (origin: THREE.Vector3, isBurst: boolean, isFinish: boolean) => {
+      const mul = isBurst ? 2.4 : 1.0;
+      if (theme === 'village') {
+        // 🌸 Sakura Village: Pink Cherry Blossom Petals + soft sakura paper confetti!
+        const sakura = ['#ffb3d9', '#ffe3f1', '#ff7fb8', '#fff5fa', '#ffd1e8'];
+        this.particles.emitPetals(origin, sakura, Math.round(7 * mul), 11.5);
+        if (isBurst) this.particles.emitConfetti3D(origin, ['#ff9ec8', '#ffffff', '#ffdf6b', '#63f3ff'], 18, 8.5, 5.4);
+      } else if (theme === 'jungle') {
+        // 🎊 Tropical Coral: Vibrant paper confetti + tropical hibiscus petals!
+        const trop = ['#ffdf46', '#48f5d6', '#ff6e54', '#58ff9c', '#ffffff', '#ff5da2'];
+        this.particles.emitConfetti3D(origin, trop, Math.round(8 * mul), 10.5, isBurst ? 6.2 : 3.2);
+        this.particles.emitPetals(origin, ['#ff7a5c', '#ffe85c', '#54f5d6'], Math.round(3 * mul), 9.5);
+      } else if (theme === 'ice') {
+        // ❄️ Ice Chaos: Swirling crystalline snowflakes blizzard!
+        this.particles.emitSnowflakes(origin, Math.round(9 * mul), 13.0);
+        if (isBurst) this.particles.emitConfetti3D(origin, ['#ffffff', '#9ef2ff', '#48d6ff'], 14, 9.0, 4.4);
+      } else if (theme === 'desert') {
+        // ✨ Desert Pyramid: Glittering golden confetti + desert festival fireworks!
+        const gold = ['#ffdf46', '#ff9f2e', '#fff3b0', '#4bd4db', '#ffffff'];
+        this.particles.emitConfetti3D(origin, gold, Math.round(8 * mul), 10.5, isBurst ? 5.8 : 3.0);
+        if (isBurst) {
+          const fwPos = trackPoint(course, (Math.random() - 0.5) * 8, isFinish ? LENGTH + 1 : 14, 9.5 + Math.random() * 3.5);
+          this.particles.emitFirework(fwPos, gold);
+        }
+      } else if (theme === 'haunted') {
+        // 🎆 Haunted Mansion: Spooky neon lime/violet fireworks + phantom confetti!
+        const spooky = ['#8cff4d', '#b84dff', '#ff8824', '#4cf5ff'];
+        this.particles.emitConfetti3D(origin, spooky, Math.round(5 * mul), 9.5, 3.8);
+        if (isBurst) {
+          const fwPos = trackPoint(course, (Math.random() - 0.5) * 9, isFinish ? LENGTH + 1 : 14, 9.0 + Math.random() * 4.0);
+          this.particles.emitFirework(fwPos, spooky);
+        }
+      } else if (theme === 'volcano') {
+        // 🎆 Magma Volcano: Blazing fiery fireworks + rising ember petals!
+        const lava = ['#ff4b1f', '#ffae2b', '#ffdf46', '#ff2a55'];
+        this.particles.emitPetals(origin, lava, Math.round(5 * mul), 10.0);
+        if (isBurst) {
+          const fwPos = trackPoint(course, (Math.random() - 0.5) * 9, isFinish ? LENGTH + 1 : 14, 9.2 + Math.random() * 4.0);
+          this.particles.emitFirework(fwPos, lava);
+        }
+      } else if (theme === 'cosmic') {
+        // 🎆 Rainbow Road: Prismatic cosmic fireworks + rainbow star confetti!
+        const rainbow = ['#ff42c6', '#3ef6ff', '#ffea54', '#5eff8a', '#9b6bff'];
+        this.particles.emitConfetti3D(origin, rainbow, Math.round(7 * mul), 10.5, 4.2);
+        if (isBurst) {
+          const fwPos = trackPoint(course, (Math.random() - 0.5) * 10, isFinish ? LENGTH + 1 : 14, 9.5 + Math.random() * 4.5);
+          this.particles.emitFirework(fwPos, rainbow);
+        }
+      } else {
+        // 🎆 Cyberpunk Grand Prix: Electric neon magenta/cyan victory fireworks + metallic confetti!
+        const cyber = ['#00f5ff', '#ff2b9c', '#ffea54', '#ffffff'];
+        this.particles.emitConfetti3D(origin, cyber, Math.round(7 * mul), 10.5, 4.4);
+        if (isBurst) {
+          const fwPos = trackPoint(course, (Math.random() - 0.5) * 9, isFinish ? LENGTH + 1 : 14, 9.2 + Math.random() * 4.2);
+          this.particles.emitFirework(fwPos, cyber);
+        }
+      }
+    };
+
+    if (burst) {
+      emitAt(finishCenter, true, true);
+      if (showStartSalute) emitAt(startCenter, true, false);
+      return;
+    }
+
+    this.finishFxTimer -= dt;
+    if (this.finishFxTimer <= 0) {
+      this.finishFxTimer = 0.24;
+      emitAt(finishCenter, false, true);
+      if (showStartSalute) emitAt(startCenter, false, false);
+    }
+
+    // Periodic 3D sky fireworks over Finish Line (and Start Gate during opening 4s) on firework themes!
+    const hasFireworks =
+      theme === 'desert' || theme === 'haunted' || theme === 'volcano' || theme === 'cosmic' || theme === 'grandprix';
+    if (hasFireworks) {
+      this.fireworkTimer -= dt;
+      if (this.fireworkTimer <= 0) {
+        this.fireworkTimer = this.phase === 'celebrating' ? 0.55 : 1.15;
+        const pal =
+          theme === 'desert'
+            ? ['#ffdf46', '#ff9f2e', '#ffffff']
+            : theme === 'haunted'
+              ? ['#8cff4d', '#b84dff', '#ff8824']
+              : theme === 'volcano'
+                ? ['#ff4b1f', '#ffdf46', '#ff2a55']
+                : theme === 'cosmic'
+                  ? ['#ff42c6', '#3ef6ff', '#ffea54', '#5eff8a']
+                  : ['#00f5ff', '#ff2b9c', '#ffea54'];
+        const fwFinish = trackPoint(course, (Math.random() - 0.5) * 10, LENGTH + (Math.random() - 0.4) * 6, 8.8 + Math.random() * 4.5);
+        this.particles.emitFirework(fwFinish, pal);
+        if (showStartSalute) {
+          const fwStart = trackPoint(course, (Math.random() - 0.5) * 10, 12 + Math.random() * 6, 8.5 + Math.random() * 3.5);
+          this.particles.emitFirework(fwStart, pal);
+        }
+      }
+    }
+  }
+
   private spawnConfetti() {
-    const colors = ['#ffdf46', '#4ef5ff', '#ff5d87', '#58ff9c', '#ff8b3d', '#ffffff'];
+    const theme = COURSES[this.courseIndex].theme;
+    const paletteMap: Record<string, string[]> = {
+      village: ['#ffb3d9', '#ffe3f1', '#ff7fb8', '#ffffff', '#ffdf6b'],
+      jungle: ['#ffdf46', '#48f5d6', '#ff6e54', '#58ff9c', '#ffffff'],
+      ice: ['#ffffff', '#ccf6ff', '#7ce8ff', '#e8fbff'],
+      desert: ['#ffdf46', '#ff9f2e', '#fff3b0', '#4bd4db', '#ffffff'],
+      haunted: ['#8cff4d', '#b84dff', '#ff8824', '#4cf5ff'],
+      volcano: ['#ff4b1f', '#ffae2b', '#ffdf46', '#ff2a55'],
+      cosmic: ['#ff42c6', '#3ef6ff', '#ffea54', '#5eff8a', '#9b6bff'],
+      grandprix: ['#00f5ff', '#ff2b9c', '#ffea54', '#ffffff'],
+    };
+    const colors = paletteMap[theme] || ['#ffdf46', '#4ef5ff', '#ff5d87', '#58ff9c', '#ff8b3d', '#ffffff'];
     this.confettiPieces = Array.from({ length: 130 }, () => ({
       x: Math.random() * this.widthPx,
       y: -Math.random() * 140,
-      vx: (Math.random() - 0.5) * 180,
-      vy: 140 + Math.random() * 260,
+      vx: (Math.random() - 0.5) * (theme === 'ice' ? 95 : 180),
+      vy: (theme === 'ice' ? 85 : 140) + Math.random() * (theme === 'ice' ? 130 : 260),
       c: colors[Math.floor(Math.random() * colors.length)],
       r: 4 + Math.random() * 5,
       rot: Math.random() * PI * 2,
@@ -1344,6 +1761,7 @@ export class RaceEngine {
     const ctx = this.fxCtx;
     ctx.clearRect(0, 0, this.widthPx, this.heightPx);
     if (!this.confettiPieces.length) return;
+    const theme = COURSES[this.courseIndex].theme;
     for (const p of this.confettiPieces) {
       p.x += p.vx * dt;
       p.y += p.vy * dt;
@@ -1356,7 +1774,17 @@ export class RaceEngine {
       ctx.translate(p.x, p.y);
       ctx.rotate(p.rot);
       ctx.fillStyle = p.c;
-      ctx.fillRect(-p.r, -p.r * 0.55, p.r * 2, p.r * 1.1);
+      if (theme === 'ice') {
+        ctx.beginPath();
+        ctx.arc(0, 0, p.r * 0.72, 0, PI * 2);
+        ctx.fill();
+      } else if (theme === 'village') {
+        ctx.beginPath();
+        ctx.ellipse(0, 0, p.r * 1.15, p.r * 0.62, 0, 0, PI * 2);
+        ctx.fill();
+      } else {
+        ctx.fillRect(-p.r, -p.r * 0.55, p.r * 2, p.r * 1.1);
+      }
       ctx.restore();
     }
   }
@@ -1379,6 +1807,7 @@ export class RaceEngine {
     const W = rect.width;
     const H = rect.height;
     ctx.clearRect(0, 0, W, H);
+    if (this.phase === 'result') return;
 
     const course = COURSES[this.courseIndex];
     const b = getTrackBounds(course);
@@ -1574,10 +2003,16 @@ export class RaceEngine {
     const impactLeft = Math.max(0, this.impactEnd - this.realTime);
     const pipVisible = this.phase === 'running' && !!this.pipRacer && this.realTime < this.pipUntil && this.widthPx >= 820;
 
-    this.onHudUpdate({
+    const completedCount = this.racers.filter((r) => r.done > 0).length;
+    const limitLabel = formatLimitKorean(this.maxTimeSec);
+    const remainingSec = Math.max(0, this.maxTimeSec - this.raceTime);
+
+    const snap: HudSnapshot = {
       phase: this.phase,
       stateLabel: stateMap[this.phase],
       timeText: formatClock(this.raceTime),
+      maxTimeSec: this.maxTimeSec,
+      remainingSec,
       percentText,
       finishingMode,
       courseIndex: this.courseIndex,
@@ -1595,7 +2030,7 @@ export class RaceEngine {
       cueText: this.cueText,
       cueNote: this.cueNote,
       toastText: performance.now() < this.toastUntil ? this.toastText : '',
-      speedKmh: watched ? Math.round(Math.max(0, watched.v * 14.8)) : 0,
+      speedKmh: watched ? Math.round(Math.max(0, watched.v * 20.5)) : 0,
       driftPct: watched ? Math.round(watched.driftCharge * 100) : 0,
       boostActive: !!watched && (watched.boost > 0 || watched.miniBoost > 0),
       impactKind: impactLeft > 0 ? this.impactKind : '',
@@ -1627,14 +2062,19 @@ export class RaceEngine {
       },
       result: {
         open: this.phase === 'result',
-        summary: `${course.name} · ${this.racers.length}명 전원 완주`,
+        timedOut: this.timedOut,
+        summary: this.timedOut
+          ? `${course.name} · 제한시간(${limitLabel}) 종료 (${completedCount}/${this.racers.length}명 완주)`
+          : `${course.name} · ${this.racers.length}명 전원 완주`,
         pickTitle: pickTitleMap[this.pickMode],
         prizes: this.prizeList.map((p) => p.name).join(' · '),
         photoResult:
-          this.finishers.length >= 2 && this.finishers[1].done - this.finishers[0].done < 0.15
+          completedCount >= 2 && this.finishers[1]?.done > 0 && this.finishers[0]?.done > 0 && this.finishers[1].done - this.finishers[0].done < 0.15
             ? `⚡ 초박빙 승부! 1위와 2위 기록 차 ${(this.finishers[1].done - this.finishers[0].done).toFixed(3)}초`
-            : '',
-        countDone: `${this.finishers.length}명 완료`,
+            : this.timedOut
+              ? `⏱️ 제한시간 ${limitLabel} 도달로 현재 주행 순위 그대로 경기가 종료되었습니다.`
+              : '',
+        countDone: this.timedOut ? `${completedCount}/${this.racers.length}명 완주` : `${this.finishers.length}명 완료`,
         rows: ranks,
       },
       recording: { ...this.recorder.state },
@@ -1643,6 +2083,8 @@ export class RaceEngine {
       musicVol: this.audio.config.musicVol,
       fxVol: this.audio.config.fxVol,
       recordSound: this.audio.config.recordSound,
-    });
+    };
+    this.lastHudSnapshot = snap;
+    this.onHudUpdate(snap);
   }
 }

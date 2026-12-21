@@ -8,17 +8,32 @@ export interface AudioConfig {
   recordSound: boolean;
 }
 
-// Lightweight SFX & Fun Korean Cartoon Reaction Voices preloaded immediately!
+// Diverse Pixabay Studio SFX + Real Spoken Countdown Announcer ("Three, Two, One, Start!") + 7 Fun Korean Reaction Voices!
 const SFX_CLIP_FILES: Record<string, string> = {
+  count3: '/audio/px-count-3.mp3',
+  count2: '/audio/px-count-2.mp3',
+  count1: '/audio/px-count-1.mp3',
+  countStart: '/audio/px-count-start.mp3',
   finish: '/audio/sfx-finish.mp3',
+  sfxCheer: '/audio/px-sfx-cheer.mp3',
   pass: '/audio/px-pass.mp3',
   boom: '/audio/px-boom.mp3',
+  sfxCrash: '/audio/px-sfx-crash.mp3',
+  sfxDrift: '/audio/px-sfx-drift.mp3',
   sfxTurbo: '/audio/px-sfx-turbo.mp3',
   sfxZap: '/audio/px-sfx-zap.mp3',
+  sfxBoing: '/audio/px-sfx-boing.mp3',
+  sfxWind: '/audio/px-sfx-wind.mp3',
+  sfxBonk: '/audio/px-sfx-bonk.mp3',
+  sfxSlip: '/audio/px-sfx-slip.mp3',
+  sfxHorn: '/audio/px-sfx-horn.mp3',
   voiceEoiku: '/audio/voice-eoiku.wav',
   voiceDdeuat: '/audio/voice-ddeuat.wav',
   voiceHing: '/audio/voice-hing.wav',
   voiceUwa: '/audio/voice-uwa.wav',
+  voiceEuak: '/audio/voice-euak.wav',
+  voiceAssa: '/audio/voice-assa.wav',
+  voiceHuk: '/audio/voice-huk.wav',
 };
 
 // 6 Studio-Grade Beat-Driven Pixabay Racing BGM Tracks (lazy-loaded & cached per map!)
@@ -74,10 +89,10 @@ export const MAP_SOUNDTRACKS: MapSoundtrack[] = [
     bassWave: 'triangle',
     filterHz: 2100,
   },
-  // 2: 혼돈의 카오스! (Neon Cyber) -> Cyberpunk Dark Synthwave!
+  // 2: 혼돈의 카오스! (Glacier Ice Chaos) -> Cyberpunk Dark Synthwave!
   {
     bgmKey: 'synthwave',
-    label: 'Cyberpunk · Dark Synthwave',
+    label: 'Ice Chaos · Dark Synthwave',
     startOffsetSec: 6.0,
     stepMs: 98,
     rootMidi: 40,
@@ -102,10 +117,10 @@ export const MAP_SOUNDTRACKS: MapSoundtrack[] = [
     bassWave: 'sawtooth',
     filterHz: 2300,
   },
-  // 4: 1등만 아니면 되! (Ice Drift) -> Aggressive Phonk Drift Beat!
+  // 4: 1등만 아니면 되! (Haunted Midnight Mansion) -> Aggressive Phonk Drift Beat!
   {
     bgmKey: 'phonk',
-    label: 'Aggressive Phonk · Drift Beat',
+    label: 'Haunted Mansion · Phonk Drift',
     startOffsetSec: 4.5,
     stepMs: 102,
     rootMidi: 50,
@@ -194,6 +209,7 @@ export class AudioEngine {
   public courseToneOffset = 0;
   public currentProgress = 0;
   public isCloseBattle = false;
+  public bpmMultiplier = 1.0;
 
   public unlock(): AudioContext | null {
     if (typeof window === 'undefined') return null;
@@ -332,14 +348,18 @@ export class AudioEngine {
     }
   }
 
-  // Music NEVER slows down during slow-motion!
-  public updateTension(progress: number, closeBattle: boolean) {
+  // Finish-line BGM BPM Acceleration (1.00x -> up to 1.26x near finish / final countdown!)
+  // NEVER slows down during slow-motion!
+  public updateTension(progress: number, closeBattle: boolean, timePressure = 0) {
     this.currentProgress = progress;
     this.isCloseBattle = closeBattle;
+    // Ramp starts noticeably from 55% progress onward, surging sharply in the final 25%!
+    const pFactor = progress > 0.55 ? (progress - 0.55) / 0.45 : 0;
+    const surge = pFactor * pFactor * 0.22 + (closeBattle && progress > 0.6 ? 0.04 : 0) + timePressure * 0.08;
+    const targetRate = Math.min(1.28, 1.0 + surge);
+    this.bpmMultiplier = targetRate;
     if (this.activeMusicSrc && this.ctx) {
-      // Subtle adrenaline push in final 25% — never < 1.0!
-      const targetRate = 1.0 + (progress > 0.75 ? (progress - 0.75) * 0.1 : 0);
-      this.activeMusicSrc.playbackRate.setTargetAtTime(targetRate, this.ctx.currentTime, 0.3);
+      this.activeMusicSrc.playbackRate.setTargetAtTime(targetRate, this.ctx.currentTime, 0.22);
     }
   }
 
@@ -347,7 +367,7 @@ export class AudioEngine {
     this.musicPlayGen++;
     this.beatRunning = false;
     if (this.beatTimer !== null) {
-      window.clearInterval(this.beatTimer);
+      window.clearTimeout(this.beatTimer);
       this.beatTimer = null;
     }
     if (this.activeMusicSrc && this.ctx) {
@@ -399,7 +419,7 @@ export class AudioEngine {
       if (!this.beatRunning || !this.ctx || !this.musicGain) return;
       const t = this.ctx.currentTime + 0.02;
       const step = this.beatStep++;
-      const tension = this.currentProgress > 0.65 || this.isCloseBattle ? 1.15 : 1.0;
+      const tension = this.currentProgress > 0.55 || this.isCloseBattle ? 1.15 : 1.0;
 
       if (step % 4 === 0 || (tension > 1.1 && step % 8 === 6)) {
         this.synthKick(t, 0.38 * tension);
@@ -414,23 +434,53 @@ export class AudioEngine {
       this.synthNote(this.musicGain, t, this.midiHz(bassMidi), 0.13, 0.2, track.bassWave, this.midiHz(bassMidi), 760);
       const leadMidi = track.rootMidi + 24 + track.scale[track.lead[step % track.lead.length] % track.scale.length];
       this.synthNote(this.musicGain, t, this.midiHz(leadMidi), 0.12, 0.14 * tension, track.leadWave, this.midiHz(leadMidi), track.filterHz);
+
+      // Dynamic BPM acceleration as leader approaches finish line!
+      const nextMs = Math.max(68, Math.round(track.stepMs / Math.max(1.0, this.bpmMultiplier)));
+      this.beatTimer = window.setTimeout(tick, nextMs);
     };
 
     tick();
-    this.beatTimer = window.setInterval(tick, track.stepMs);
   }
 
   public playCountdown(n: number) {
     const ctx = this.unlock();
-    if (!ctx || !this.fxGain) return;
+    if (!ctx || !this.fxGain || !this.config.enabled || this.config.fxVol <= 0) return;
     const t = ctx.currentTime;
-    if (n > 0) {
-      this.synthNote(this.fxGain, t, 520, 0.14, 0.34, 'triangle', 510);
-      this.synthNote(this.fxGain, t, 140 + (4 - n) * 28, 0.18, 0.18, 'sawtooth', 190 + (4 - n) * 32, 650);
+    const key = n === 3 ? 'count3' : n === 2 ? 'count2' : n === 1 ? 'count1' : 'countStart';
+    const voiceGain = n === 0 ? 1.55 : 1.42;
+
+    const triggerVoice = (buf: AudioBuffer | null) => {
+      if (!buf || !this.ctx || !this.fxGain) return;
+      const src = this.ctx.createBufferSource();
+      const g = this.ctx.createGain();
+      src.buffer = buf;
+      g.gain.value = voiceGain;
+      src.connect(g);
+      g.connect(this.fxGain);
+      src.start();
+    };
+
+    const cached = this.buffers.get(key);
+    if (cached) {
+      triggerVoice(cached);
     } else {
-      this.synthNote(this.fxGain, t, 880, 0.32, 0.42, 'sawtooth', 940, 3400);
-      this.synthNote(this.fxGain, t, 1108, 0.32, 0.32, 'triangle', 1175);
-      this.playBuffer('sfxTurbo', 0.68, 1.05) || this.playBuffer('pass', 0.65, 1.15);
+      const url = SFX_CLIP_FILES[key];
+      if (url) {
+        void this.loadClip(key, url).then((buf) => {
+          if (buf) triggerVoice(buf);
+        });
+      }
+    }
+
+    // Subtle crisp stadium chime underneath so the real spoken "Three, Two, One, Start!" voice leads front-and-center!
+    if (n > 0) {
+      this.synthNote(this.fxGain, t, 480 + (3 - n) * 55, 0.11, 0.14, 'triangle', 475 + (3 - n) * 55);
+    } else {
+      // Briefly duck race BGM start so the announcer's "START!" cuts cleanly through!
+      this.duck(0.36, 0.62);
+      this.synthNote(this.fxGain, t, 880, 0.22, 0.18, 'triangle', 940, 3200);
+      this.playBuffer('sfxTurbo', 0.42, 1.08) || this.playBuffer('pass', 0.42, 1.15);
     }
   }
 
@@ -444,15 +494,21 @@ export class AudioEngine {
       intensity *= 0.62;
     }
 
-    const isPriority = kind === 'duel' || kind === 'warning' || kind === 'electric' || kind === 'roster';
-    if (!isPriority && nowMs - this.lastGlobalSfxMs < 175) return;
+    const isPriority =
+      kind === 'duel' ||
+      kind === 'warning' ||
+      kind === 'electric' ||
+      kind === 'roster' ||
+      kind === 'tireHit' ||
+      kind === 'tornado';
+    if (!isPriority && nowMs - this.lastGlobalSfxMs < 155) return;
 
     const minGap =
-      kind === 'drift' || kind === 'wallScrape'
+      kind === 'drift' || kind === 'wallScrape' || kind === 'windGust'
         ? 440
-        : kind === 'pinBounce' || kind === 'bodyBump'
-          ? 340
-          : 230;
+        : kind === 'pinBounce' || kind === 'bodyBump' || kind === 'horn'
+          ? 320
+          : 210;
     if (nowMs - (this.lastSfxAt.get(kind) || 0) < minGap) return;
 
     this.lastSfxAt.set(kind, nowMs);
@@ -462,10 +518,20 @@ export class AudioEngine {
     // 1.5x louder SFX punch!
     const vol = Math.min(1.45, Math.max(0.28, intensity * 1.24));
 
-    const playFunVoice = (key: 'voiceEoiku' | 'voiceDdeuat' | 'voiceHing' | 'voiceUwa', prob = 0.72) => {
-      if (nowMs - this.lastVoiceMs < 2200 || Math.random() > prob) return;
+    type VoiceKey =
+      | 'voiceEoiku'
+      | 'voiceDdeuat'
+      | 'voiceHing'
+      | 'voiceUwa'
+      | 'voiceEuak'
+      | 'voiceAssa'
+      | 'voiceHuk';
+    const playFunVoice = (keys: VoiceKey | VoiceKey[], prob = 0.72) => {
+      if (nowMs - this.lastVoiceMs < 1850 || Math.random() > prob) return;
+      const list = Array.isArray(keys) ? keys : [keys];
+      const pick = list[Math.floor(Math.random() * list.length)];
       const rate = 0.94 + Math.random() * 0.14;
-      if (this.playBuffer(key, 1.15, rate)) {
+      if (this.playBuffer(pick, 1.15, rate)) {
         this.lastVoiceMs = nowMs;
       }
     };
@@ -477,20 +543,23 @@ export class AudioEngine {
         if (!this.playBuffer('sfxTurbo', 0.82 * vol, kind === 'boost' ? 1.0 : 1.22)) {
           this.playBuffer('pass', 0.72 * vol, kind === 'boost' ? 1.05 : 1.3);
         }
-        this.synthNote(this.fxGain, t, 260, 0.3, 0.26 * vol, 'sawtooth', kind === 'boost' ? 900 : 660, 2300);
-        if (kind === 'boost' && isHero) playFunVoice('voiceUwa', 0.55);
+        this.synthNote(this.fxGain, t, 260, 0.3, 0.24 * vol, 'sawtooth', kind === 'boost' ? 900 : 660, 2300);
+        if (kind === 'boost' && isHero) playFunVoice(['voiceUwa', 'voiceAssa'], 0.58);
         break;
       }
       case 'drift': {
-        this.synthNoise(t, 0.14, 0.11 * vol, 1400, 2900, this.fxGain);
-        this.synthNote(this.fxGain, t, 360, 0.12, 0.07 * vol, 'triangle', 430, 1200);
+        if (!this.playBuffer('sfxDrift', 0.36 * vol, 0.96 + Math.random() * 0.12)) {
+          this.synthNoise(t, 0.14, 0.11 * vol, 1400, 2900, this.fxGain);
+        }
+        this.synthNote(this.fxGain, t, 360, 0.12, 0.06 * vol, 'triangle', 430, 1200);
         break;
       }
       case 'wallHit': {
         this.duck(0.7, 0.18);
-        this.synthKick(t, 0.54 * vol);
-        this.synthNote(this.fxGain, t, 210, 0.13, 0.28 * vol, 'triangle', 88, 900);
-        if (isHero) playFunVoice('voiceEoiku', 0.68);
+        this.playBuffer('sfxBonk', 0.68 * vol, 0.92 + Math.random() * 0.15);
+        this.synthKick(t, 0.5 * vol);
+        this.synthNote(this.fxGain, t, 210, 0.13, 0.24 * vol, 'triangle', 88, 900);
+        if (isHero) playFunVoice(['voiceEoiku', 'voiceHuk'], 0.68);
         break;
       }
       case 'wallScrape': {
@@ -499,72 +568,116 @@ export class AudioEngine {
       }
       case 'crashHeavy': {
         this.duck(0.58, 0.22);
-        this.playBuffer('boom', 0.85 * vol, 1.12);
-        this.synthKick(t, 0.62 * vol);
-        this.synthNote(this.fxGain, t, 310, 0.14, 0.3 * vol, 'triangle', 125, 1100);
-        this.synthNote(this.fxGain, t + 0.03, 520, 0.11, 0.18 * vol, 'sine', 240);
-        if (isHero) playFunVoice('voiceDdeuat', 0.82);
+        if (Math.random() < 0.5) {
+          this.playBuffer('sfxCrash', 0.78 * vol, 1.0 + Math.random() * 0.12);
+        } else {
+          this.playBuffer('boom', 0.85 * vol, 1.12);
+        }
+        this.synthKick(t, 0.58 * vol);
+        this.synthNote(this.fxGain, t, 310, 0.14, 0.26 * vol, 'triangle', 125, 1100);
+        if (isHero) playFunVoice(['voiceDdeuat', 'voiceEuak', 'voiceHuk'], 0.84);
         break;
       }
-      case 'pinBounce': {
-        this.synthNote(this.fxGain, t, 760, 0.12, 0.34 * vol, 'triangle', 1100);
-        if (isHero) playFunVoice('voiceEoiku', 0.65);
+      case 'tireHit': {
+        this.duck(0.54, 0.26);
+        this.playBuffer('sfxBonk', 0.95 * vol, 0.86 + Math.random() * 0.18);
+        this.playBuffer('sfxBoing', 0.52 * vol, 0.82);
+        this.synthKick(t, 0.66 * vol);
+        if (isHero) playFunVoice(['voiceEuak', 'voiceDdeuat', 'voiceHuk'], 0.9);
+        break;
+      }
+      case 'tornado': {
+        this.duck(0.56, 0.32);
+        this.playBuffer('sfxWind', 0.92 * vol, 1.08 + Math.random() * 0.12);
+        this.synthNoise(t, 0.36, 0.26 * vol, 650, 3200, this.fxGain);
+        this.synthNote(this.fxGain, t, 320, 0.34, 0.24 * vol, 'sine', 960);
+        if (isHero) playFunVoice(['voiceEuak', 'voiceHuk', 'voiceDdeuat'], 0.92);
+        break;
+      }
+      case 'windGust': {
+        this.playBuffer('sfxWind', 0.54 * vol, 1.28 + Math.random() * 0.16);
+        this.synthNoise(t, 0.28, 0.16 * vol, 900, 3600, this.fxGain);
+        if (isHero) playFunVoice(['voiceEoiku', 'voiceHuk'], 0.42);
+        break;
+      }
+      case 'pinBounce':
+      case 'boing': {
+        if (!this.playBuffer('sfxBoing', 0.78 * vol, 0.96 + Math.random() * 0.22)) {
+          this.synthNote(this.fxGain, t, 760, 0.12, 0.34 * vol, 'triangle', 1100);
+        }
+        if (isHero) playFunVoice(['voiceEoiku', 'voiceHuk'], 0.65);
         break;
       }
       case 'bodyBump': {
-        this.synthKick(t, 0.45 * vol);
-        this.synthNote(this.fxGain, t, 185, 0.09, 0.22 * vol, 'triangle', 92);
-        if (isHero) playFunVoice('voiceEoiku', 0.42);
+        this.playBuffer('sfxBonk', 0.62 * vol, 1.05 + Math.random() * 0.18);
+        this.synthKick(t, 0.42 * vol);
+        if (Math.random() < 0.28) this.playBuffer('sfxHorn', 0.55 * vol, 1.02 + Math.random() * 0.12);
+        if (isHero) playFunVoice(['voiceEoiku', 'voiceHuk'], 0.45);
+        break;
+      }
+      case 'horn': {
+        if (!this.playBuffer('sfxHorn', 0.76 * vol, 0.95 + Math.random() * 0.16)) {
+          this.synthNote(this.fxGain, t, 460, 0.11, 0.3 * vol, 'sawtooth', 460, 1800);
+          this.synthNote(this.fxGain, t + 0.14, 540, 0.14, 0.3 * vol, 'sawtooth', 540, 1800);
+        }
         break;
       }
       case 'puncture': {
-        this.synthNote(this.fxGain, t, 460, 0.08, 0.42 * vol, 'sawtooth', 110);
-        this.synthNoise(t + 0.02, 0.24, 0.34 * vol, 2400, 9000, this.fxGain);
-        if (isHero) playFunVoice('voiceHing', 0.9);
+        // Sharp rubber blowout pop + long realistic pressurized air-deflation hiss ("PSSSSHHHHH!")
+        this.synthKick(t, 0.45 * vol);
+        this.synthNote(this.fxGain, t, 520, 0.07, 0.44 * vol, 'sawtooth', 95);
+        this.synthNoise(t + 0.02, 0.42, 0.42 * vol, 2600, 9500, this.fxGain);
+        this.synthNoise(t + 0.28, 0.62, 0.28 * vol, 1400, 6200, this.fxGain);
+        if (isHero) playFunVoice(['voiceHing', 'voiceEuak'], 0.9);
         break;
       }
       case 'reverse': {
         this.duck(0.62, 0.22);
-        this.synthNote(this.fxGain, t, 540, 0.11, 0.34 * vol, 'square', 410);
-        this.synthNote(this.fxGain, t + 0.13, 410, 0.14, 0.34 * vol, 'square', 280);
-        if (isHero) playFunVoice('voiceDdeuat', 0.85);
+        this.playBuffer('sfxSlip', 0.78 * vol, 0.92);
+        this.synthNote(this.fxGain, t, 540, 0.11, 0.3 * vol, 'square', 410);
+        this.synthNote(this.fxGain, t + 0.13, 410, 0.14, 0.3 * vol, 'square', 280);
+        if (isHero) playFunVoice(['voiceDdeuat', 'voiceHing'], 0.85);
         break;
       }
       case 'banana': {
-        this.synthNote(this.fxGain, t, 680, 0.14, 0.36 * vol, 'sine', 1280);
-        this.synthNote(this.fxGain, t + 0.14, 1280, 0.18, 0.32 * vol, 'sine', 340);
-        if (isHero) playFunVoice('voiceEoiku', 0.92);
+        if (!this.playBuffer('sfxSlip', 0.88 * vol, 1.0 + Math.random() * 0.12)) {
+          this.synthNote(this.fxGain, t, 680, 0.14, 0.36 * vol, 'sine', 1280);
+          this.synthNote(this.fxGain, t + 0.14, 1280, 0.18, 0.32 * vol, 'sine', 340);
+        }
+        if (isHero) playFunVoice(['voiceEoiku', 'voiceHing'], 0.92);
         break;
       }
       case 'electric': {
         this.duck(0.58, 0.24);
         this.playBuffer('sfxZap', 0.86 * vol, 1.0);
         this.synthNote(this.fxGain, t, 1400, 0.09, 0.25 * vol, 'sawtooth', 420);
-        if (isHero) playFunVoice('voiceDdeuat', 0.85);
+        if (isHero) playFunVoice(['voiceDdeuat', 'voiceEuak'], 0.85);
         break;
       }
       case 'brake': {
         this.synthNote(this.fxGain, t, 300, 0.2, 0.3 * vol, 'sawtooth', 120, 850);
-        if (isHero) playFunVoice('voiceHing', 0.78);
+        if (isHero) playFunVoice(['voiceHing', 'voiceHuk'], 0.78);
         break;
       }
       case 'jump': {
         this.synthKick(t, 0.54 * vol);
-        this.synthNoise(t, 0.4, 0.42 * vol, 1600, 7800, this.fxGain);
-        this.synthNote(this.fxGain, t, 220, 0.3, 0.28 * vol, 'sawtooth', 760, 2200);
-        if (isHero) playFunVoice('voiceUwa', 0.72);
+        this.playBuffer('sfxBoing', 0.45 * vol, 1.24);
+        this.synthNoise(t, 0.36, 0.38 * vol, 1600, 7800, this.fxGain);
+        this.synthNote(this.fxGain, t, 220, 0.28, 0.26 * vol, 'sawtooth', 760, 2200);
+        if (isHero) playFunVoice(['voiceUwa', 'voiceAssa'], 0.72);
         break;
       }
       case 'roster': {
         this.duck(0.6, 0.26);
-        this.playBuffer('pass', 0.85 * vol, 1.25);
-        this.synthNote(this.fxGain, t, 440, 0.15, 0.3 * vol, 'triangle', 880);
-        if (isHero) playFunVoice('voiceUwa', 0.75);
+        this.playBuffer('sfxWind', 0.65 * vol, 1.35);
+        this.playBuffer('pass', 0.78 * vol, 1.25);
+        this.synthNote(this.fxGain, t, 440, 0.15, 0.28 * vol, 'triangle', 880);
+        if (isHero) playFunVoice(['voiceUwa', 'voiceAssa'], 0.78);
         break;
       }
       case 'shield': {
         this.synthNote(this.fxGain, t, 620, 0.2, 0.34 * vol, 'sine', 1240);
-        if (isHero) playFunVoice('voiceUwa', 0.65);
+        if (isHero) playFunVoice(['voiceAssa', 'voiceUwa'], 0.7);
         break;
       }
       case 'warning': {
@@ -574,10 +687,13 @@ export class AudioEngine {
       }
       case 'pass': {
         this.playBuffer('pass', 0.72 * vol, 1.0);
+        if (Math.random() < 0.38) this.playBuffer('sfxHorn', 0.55 * vol, 1.08);
+        if (isHero) playFunVoice(['voiceAssa', 'voiceUwa'], 0.38);
         break;
       }
       case 'duel': {
         this.playBuffer('boom', 0.78 * vol, 1.15);
+        this.playBuffer('sfxHorn', 0.52 * vol, 0.94);
         break;
       }
     }
@@ -632,7 +748,7 @@ export class AudioEngine {
     if (!ctx || !this.fxGain || !this.config.enabled || this.config.fxVol <= 0) return;
 
     this.stopFinishClip();
-    const buf = this.buffers.get('finish');
+    const buf = this.buffers.get('sfxCheer') || this.buffers.get('finish');
     if (buf) {
       const src = ctx.createBufferSource();
       src.buffer = buf;

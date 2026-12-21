@@ -1,9 +1,9 @@
 'use client';
 
 import React from 'react';
-import { ChevronLeft, ChevronRight, Play, RotateCcw, Shuffle, SlidersHorizontal, Zap } from 'lucide-react';
-import { COURSES } from '@/engine/tracks';
-import type { NameMode, PickMode, SkillLevel } from '@/types/game';
+import { ChevronLeft, ChevronRight, Clock, Play, RotateCcw, Shuffle, SlidersHorizontal, Zap } from 'lucide-react';
+import { COURSES, DIFFICULTY_META, formatLimitKorean } from '@/engine/tracks';
+import type { MaxRaceTimeSec, NameMode, PickMode, SkillLevel } from '@/types/game';
 
 interface SetupPanelProps {
   courseIndex: number;
@@ -15,6 +15,7 @@ interface SetupPanelProps {
   pickQuantity: number;
   speedMul: number;
   skillLevel: SkillLevel;
+  maxTimeSec: MaxRaceTimeSec;
   slowMo: boolean;
   recordEnabled: boolean;
   onChangeCourse: (idx: number) => void;
@@ -25,6 +26,7 @@ interface SetupPanelProps {
   onChangePickQuantity: (q: number) => void;
   onChangeSpeed: (v: number) => void;
   onChangeSkill: (lvl: SkillLevel) => void;
+  onChangeMaxTimeSec: (sec: MaxRaceTimeSec) => void;
   onChangeSlowMo: (on: boolean) => void;
   onChangeRecordEnabled: (on: boolean) => void;
   onReset: () => void;
@@ -36,6 +38,7 @@ const SKILL_LABELS = ['끄기', '약하게', '중간', '강하게'];
 
 export default function SetupPanel(props: SetupPanelProps) {
   const course = COURSES[props.courseIndex];
+  const diffMeta = DIFFICULTY_META[course.difficulty];
   const needsQty = props.pickMode === 'top' || props.pickMode === 'lot' || props.pickMode === 'rank';
 
   const pickHint =
@@ -78,7 +81,7 @@ export default function SetupPanel(props: SetupPanelProps) {
           >
             {COURSES.map((c) => (
               <option key={c.id} value={c.id}>
-                {c.name}
+                [{DIFFICULTY_META[c.difficulty].label}] {c.name}
               </option>
             ))}
           </select>
@@ -90,8 +93,18 @@ export default function SetupPanel(props: SetupPanelProps) {
           </button>
         </div>
         <div className="course-sub-bar">
+          <span
+            className="theme-badge"
+            style={{
+              color: diffMeta.color,
+              background: diffMeta.bg,
+              borderColor: diffMeta.color,
+            }}
+          >
+            난이도 · {diffMeta.label}
+          </span>
           <span className="theme-badge">{course.badge}</span>
-          <span>{course.subtitle}</span>
+          <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{course.subtitle}</span>
         </div>
       </div>
 
@@ -226,9 +239,32 @@ export default function SetupPanel(props: SetupPanelProps) {
         </div>
         <p className="help">
           {props.skillLevel > 0
-            ? '드리프트 순간 부스터 · 방어막 · 360° 로스터 · ▲압핀 · ◀◀후진 활성'
+            ? '360° 로스터 회전 · 방어막 · 회오리 · 역주행 타이어 · 강풍 활성'
             : '아이템과 특수 함정이 꺼지고 기본 장애물·드리프트만 작동합니다.'}
         </p>
+      </div>
+
+      {/* Difficulty-Specific Max Race Time Limit */}
+      <div className="field">
+        <div className="row" style={{ marginBottom: 4 }}>
+          <label className="cluster" style={{ gap: 4, margin: 0 }}>
+            <Clock size={14} color="#53f6e2" /> 최대 종료시간
+          </label>
+          <span className="small" style={{ color: diffMeta.color }}>
+            {diffMeta.label}맵 · 기본 {formatLimitKorean(diffMeta.defaultSec)}
+          </span>
+        </div>
+        <div className="segments" style={{ gridTemplateColumns: 'repeat(3, 1fr)' }} role="group" aria-label="최대 종료시간">
+          {diffMeta.options.map((opt) => (
+            <button
+              key={opt.sec}
+              className={props.maxTimeSec === opt.sec ? 'active' : ''}
+              onClick={() => props.onChangeMaxTimeSec(opt.sec)}
+            >
+              {opt.label}
+            </button>
+          ))}
+        </div>
       </div>
 
       {/* Slow Motion & Pre-Race Recording ON/OFF Toggles */}
@@ -240,7 +276,7 @@ export default function SetupPanel(props: SetupPanelProps) {
       <label className="toggle-row" style={{ marginTop: 0, marginBottom: 11 }}>
         <span className="cluster" style={{ gap: 6 }}>
           <span style={{ color: props.recordEnabled ? '#ff5c7c' : '#7b91a8' }}>●</span>
-          <span>화면 녹화 (완주 시 MP4 저장)</span>
+          <span>화면 녹화 (전체 UI·꼴등 결과까지 저장)</span>
         </span>
         <input
           type="checkbox"

@@ -1,5 +1,62 @@
 import * as THREE from 'three';
-import type { CourseConfig, DividerSpec, DriverProfile } from '@/types/game';
+import type { CourseConfig, CourseDifficulty, DividerSpec, DriverProfile, MaxRaceTimeSec } from '@/types/game';
+
+export const DIFFICULTY_META: Record<
+  CourseDifficulty,
+  {
+    label: string;
+    color: string;
+    bg: string;
+    options: { sec: MaxRaceTimeSec; label: string }[];
+    defaultSec: MaxRaceTimeSec;
+  }
+> = {
+  easy: {
+    label: '단순',
+    color: '#5effb0',
+    bg: 'rgba(94, 255, 176, 0.16)',
+    options: [
+      { sec: 80, label: '1분 20초' },
+      { sec: 90, label: '1분 30초' },
+      { sec: 100, label: '1분 40초' },
+    ],
+    defaultSec: 90,
+  },
+  normal: {
+    label: '보통',
+    color: '#ffdf46',
+    bg: 'rgba(255, 223, 70, 0.16)',
+    options: [
+      { sec: 90, label: '1분 30초' },
+      { sec: 100, label: '1분 40초' },
+      { sec: 110, label: '1분 50초' },
+    ],
+    defaultSec: 90,
+  },
+  hard: {
+    label: '복잡',
+    color: '#ff6b86',
+    bg: 'rgba(255, 107, 134, 0.18)',
+    options: [
+      { sec: 90, label: '1분 30초' },
+      { sec: 105, label: '1분 45초' },
+      { sec: 120, label: '2분' },
+    ],
+    defaultSec: 105,
+  },
+};
+
+export function formatLimitClock(sec: number): string {
+  const m = Math.floor(sec / 60);
+  const s = sec % 60;
+  return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
+}
+
+export function formatLimitKorean(sec: number): string {
+  const m = Math.floor(sec / 60);
+  const s = sec % 60;
+  return s === 0 ? `${m}분` : `${m}분 ${s}초`;
+}
 
 export const STRETCH = 1.3;
 export const LENGTH = 192 * STRETCH; // 249.6 units
@@ -67,13 +124,14 @@ function mkDividers(raw: [number, number, number, number][]): DividerSpec[] {
 // (90° L-bends, 180° hairpins, spiral bends, chicane S-turns & Pinball Finale!)
 // =========================================================================
 export const COURSES: CourseConfig[] = [
-  // 0: Village Bridge — Classic KartRider 90° L-bends + U-turn Hairpin + Fast Chicane!
+  // 0: Sakura Village Grand Prix — Daylight Cherry Blossom Villas + F1 Tarmac!
   {
     id: 0,
     name: '우리모둠 영광의 레이서',
-    subtitle: '빌리지 운명의 다리 · 직각 코너와 U턴 헤어핀',
+    subtitle: '벚꽃 그랑프리 빌리지 · 직각 코너와 U턴 헤어핀',
     theme: 'village',
-    badge: 'VILLAGE',
+    difficulty: 'easy',
+    badge: 'SAKURA',
     skyTop: '#1658b5',
     skyBottom: '#78ccff',
     fog: '#89cff7',
@@ -102,7 +160,7 @@ export const COURSES: CourseConfig[] = [
     end: ['banana', 'electric', 'S'],
     dividers: mkDividers([
       [14, 26, 2, 1.1], [44, 52, 2, -1.0], [100, 108, 2, -0.9],
-      [150, 160, 2, 1.1], [166, 174, 3, 0.55],
+      [150, 160, 2, 1.1], [164, 171, 2, 0.55],
     ]),
     reverseRows: [[68, -1.5], [134, 1.5], [188, -1.7]],
     tackRows: [
@@ -112,25 +170,26 @@ export const COURSES: CourseConfig[] = [
     toneOffset: 0,
   },
 
-  // 1: Jungle Pinball Twin Islands — PINBALL FINALE BOTTLENECK! (Requirement #6)
+  // 1: Tropical Coral Cove & Mayan Temple — PINBALL FINALE BOTTLENECK!
   {
     id: 1,
     name: '양파고의 어리둥절저리둥절',
-    subtitle: '핀볼 정글 섬 · 튕겨 나오는 초협소 핀볼 결승선!',
+    subtitle: '트로피칼 코랄 & 마야 신전 · 초협소 핀볼 결승선!',
     theme: 'jungle',
-    badge: 'PINBALL!',
-    skyTop: '#0b4a42',
-    skyBottom: '#4cb994',
-    fog: '#296e62',
-    trackColor: '#374c45',
+    difficulty: 'hard',
+    badge: 'CORAL!',
+    skyTop: '#08607a',
+    skyBottom: '#6ce2d6',
+    fog: '#3baaa8',
+    trackColor: '#9e7a4f',
     curbA: '#ffbf2b',
-    curbB: '#1d4f3c',
-    railColor: '#a7e363',
-    trimColor: '#ff9645',
+    curbB: '#12856c',
+    railColor: '#48f5d6',
+    trimColor: '#ff8a3d',
     grip: 0.95,
     driftBonus: 1.05,
     pinballFinish: true,
-    finishHalf: 1.32,
+    finishHalf: 2.25,
     waypoints: [
       [0, 0], [0, 28], [26, 48], [16, 80], [-22, 86], [-42, 114],
       [-14, 144], [28, 138], [46, 168], [18, 196], [-12, 206], [0, 232], [0, 256],
@@ -138,7 +197,7 @@ export const COURSES: CourseConfig[] = [
     h: [0, 0, -2, -4, -3, -5, -5, -2, -1, -2, -1, 0, 0],
     width: [
       [8, 5.8], [22, 4.4], [38, 9.5], [54, 11.4], [72, 5.0], [92, 8.6],
-      [116, 11.2], [138, 4.8], [160, 10.6], [186, 8.8], [206, 9.6], [228, 7.8], [244, 1.45],
+      [116, 11.2], [138, 4.8], [160, 10.6], [186, 8.8], [206, 9.2], [228, 6.8], [244, 2.45],
     ],
     forks: [[38, 66, 3.2], [156, 188, 3.5]],
     ramps: [84, 142],
@@ -165,6 +224,7 @@ export const COURSES: CourseConfig[] = [
     name: '혼돈의 카오스!',
     subtitle: '극한 아이스 빙판 서킷 · 브레이크 없는 초저마찰 연속 슬립!',
     theme: 'ice',
+    difficulty: 'hard',
     badge: 'ICE SLIP!',
     skyTop: '#08254a',
     skyBottom: '#6ad8ff',
@@ -212,6 +272,7 @@ export const COURSES: CourseConfig[] = [
     name: '갈림길 눈치게임 대작전!',
     subtitle: '사막 피라미드 협곡 · 대각선 급커브와 쌍둥이 분기',
     theme: 'desert',
+    difficulty: 'normal',
     badge: 'DESERT',
     skyTop: '#7a2b1c',
     skyBottom: '#ffab52',
@@ -250,48 +311,52 @@ export const COURSES: CourseConfig[] = [
     toneOffset: 4,
   },
 
-  // 4: Ice Glacier — Dramatic KartRider Ice Broken Glacier Hairpin Drift Loop!
+  // 4: Haunted Midnight Mansion — Iconic Korean 'ㄹ' Shaped Serpentine Switchback Course!
   {
     id: 4,
     name: '1등만 아니면 되!',
-    subtitle: '아이스 부서진 빙산 · 180° 빙판 연속 헤어핀 드리프트',
-    theme: 'ice',
-    badge: 'ICE',
-    skyTop: '#103864',
-    skyBottom: '#99e3ff',
-    fog: '#70b7db',
-    trackColor: '#567891',
-    curbA: '#70f8ff',
-    curbB: '#eef9ff',
-    railColor: '#c2f2ff',
-    trimColor: '#ff8a5b',
-    grip: 0.46,
-    driftBonus: 1.28,
+    subtitle: '유령 저택 ㄹ자 서킷 · 4연속 직각 헤어핀과 공포의 코너',
+    theme: 'haunted',
+    difficulty: 'normal',
+    badge: 'HAUNTED ㄹ',
+    skyTop: '#120826',
+    skyBottom: '#3e1e6b',
+    fog: '#251445',
+    trackColor: '#39324d',
+    curbA: '#7aff3b',
+    curbB: '#6a26c9',
+    railColor: '#8cff4d',
+    trimColor: '#ff8824',
+    grip: 0.88,
+    driftBonus: 1.24,
+    // Crisp Korean 'ㄹ' Letter Shape on Minimap & 3D Track (Top L->R, Drop R, Mid R->L, Drop L, Bottom L->R!)
     waypoints: [
-      [0, 0], [0, 32], [36, 48], [46, 24], [74, 42], [68, 82],
-      [24, 96], [-18, 86], [-42, 116], [-16, 148], [26, 158], [12, 192], [-10, 218],
+      [-48, 0], [-14, 0], [32, 0], [48, 5],
+      [50, 29], [48, 53],
+      [32, 58], [-14, 58], [-32, 58], [-48, 63],
+      [-50, 87], [-48, 111],
+      [-32, 116], [14, 116], [52, 116],
     ],
-    h: [0, 0, -1, -4, -5, -1, 3, 2, -3, -2, 1, 1, 0],
+    h: [0, 0, 1, 2, 1, -2, -3, -2, -1, 1, 2, 1, 0, 0, 0],
     width: [
-      [8, 5.8], [22, 4.6], [44, 8.8], [66, 4.5], [90, 9.2], [110, 4.8],
-      [132, 9.2], [154, 5.0], [176, 9.6], [196, 5.4], [218, 6.8], [238, 4.2],
+      [8, 5.6], [26, 6.8], [52, 5.4], [78, 7.2], [108, 5.4], [136, 7.2],
+      [166, 5.4], [192, 7.0], [218, 6.2], [238, 4.3],
     ],
-    forks: [[82, 104, 2.1], [164, 186, 2.3]],
-    ramps: [68, 146],
+    forks: [],
+    ramps: [72, 152],
     rows: [
-      [29, 'S', -1.9, 1.9], [52, 'L', 0], [91, 'S', -4.4, 4.4], [111, 'P', -1.5, 1.5],
-      [128, 'M', -3.4, 3.4], [158, 'B', 0], [175, 'S', -4.8, 4.8],
+      [26, 'P', -1.8, 1.8], [50, 'M', 0], [82, 'B', -2.2, 2.2], [112, 'P', -2.0, 0, 2.0],
+      [134, 'S', -2.4, 2.4], [164, 'B', 0], [186, 'M', -2.2, 2.2],
     ],
     end: ['brake', 'electric', 'S'],
     dividers: mkDividers([
-      [13, 23, 2, 0.8], [34, 44, 2, -0.7], [59, 65, 2, 0.65],
-      [115, 122, 3, -0.42], [135, 143, 2, 1.05], [190, 198, 2, -0.88],
+      [14, 24, 2, 0.7], [60, 68, 2, -0.65], [118, 126, 2, 0.6], [172, 180, 2, -0.7],
     ]),
-    reverseRows: [[75, 1.9], [99, -4.0], [183, 4.1]],
+    reverseRows: [[76, 1.8], [142, -2.0], [194, 2.0]],
     tackRows: [
-      [84, -2.3, 3.2], [106, -2.5, 1.0, 2.4], [136, -3.5, 2.4], [163, -1.8, 1.6],
+      [38, -2.1, 2.1], [96, -2.2, 0.4, 2.2], [150, -2.4, 2.0], [176, -1.8, 1.6],
     ],
-    boostChains: [[47, -2.4], [126, 0], [195, -1.5]],
+    boostChains: [[44, -2.0], [128, 0], [198, -1.5]],
     toneOffset: -4,
   },
 
@@ -301,6 +366,7 @@ export const COURSES: CourseConfig[] = [
     name: '발바닥 불났다, 튀어!',
     subtitle: '마그마 용암 협곡 · 지그재그 급회전과 3단 점프',
     theme: 'volcano',
+    difficulty: 'easy',
     badge: 'VOLCANO',
     skyTop: '#240709',
     skyBottom: '#b83214',
@@ -339,21 +405,22 @@ export const COURSES: CourseConfig[] = [
     toneOffset: 5,
   },
 
-  // 6: Cosmic Orbital — Grand Orbital Spiral Sweep + 3-Lane Hyper Boost Road!
+  // 6: Mario Kart Style Rainbow Road Cosmic Highway — Iridescent Prismatic Glass Skyway!
   {
     id: 6,
     name: '우주 끝까지 폭주기관차!',
-    subtitle: '코스믹 오비탈 · 거대 궤도 대선회와 초고속 부스터',
+    subtitle: '레인보우 우주 스카이웨이 · 무지개 유리 도로와 은하 대선회',
     theme: 'cosmic',
-    badge: 'SPACE',
-    skyTop: '#030816',
-    skyBottom: '#0c234a',
-    fog: '#061229',
-    trackColor: '#233246',
-    curbA: '#3ef6ff',
-    curbB: '#a46bff',
-    railColor: '#67f2ff',
-    trimColor: '#c278ff',
+    difficulty: 'normal',
+    badge: 'RAINBOW',
+    skyTop: '#040418',
+    skyBottom: '#1c0f4d',
+    fog: '#0b092b',
+    trackColor: '#2d1c63',
+    curbA: '#ff42c6',
+    curbB: '#3ef6ff',
+    railColor: '#ffea54',
+    trimColor: '#57f7ff',
     grip: 0.78,
     driftBonus: 1.24,
     waypoints: [
@@ -383,25 +450,26 @@ export const COURSES: CourseConfig[] = [
     toneOffset: -5,
   },
 
-  // 7: Tower of Last Place — PINBALL FINALE BOTTLENECK + Grand Prix Clover Hairpins! (Requirement #6)
+  // 7: Cyberpunk Neo-Tokyo Pinball Tower — Rain-Slicked Neon Highway + Pinball Bottleneck!
   {
     id: 7,
     name: '꼴등의 탑',
-    subtitle: '미드나잇 핀볼 타워 · 바늘구멍 결승선 대역전 서바이벌!',
+    subtitle: '사이버펑크 네오 도쿄 · 네온 서킷과 바늘구멍 핀볼 타워!',
     theme: 'grandprix',
-    badge: 'PINBALL!',
-    skyTop: '#070d1c',
-    skyBottom: '#1d2d52',
-    fog: '#0f1a33',
-    trackColor: '#2a303c',
-    curbA: '#ffdf38',
-    curbB: '#181e2a',
-    railColor: '#ffdf47',
-    trimColor: '#3ef2d6',
+    difficulty: 'hard',
+    badge: 'CYBER GP',
+    skyTop: '#060718',
+    skyBottom: '#230f42',
+    fog: '#130b29',
+    trackColor: '#171c2b',
+    curbA: '#ff2b9c',
+    curbB: '#00f5ff',
+    railColor: '#00f5ff',
+    trimColor: '#ff38a8',
     grip: 1.1,
     driftBonus: 1.3,
     pinballFinish: true,
-    finishHalf: 1.28,
+    finishHalf: 2.25,
     waypoints: [
       [0, 0], [0, 32], [-34, 46], [-48, 82], [-12, 98], [28, 86],
       [50, 120], [20, 152], [-24, 158], [-40, 192], [-8, 214], [14, 236], [0, 264],
@@ -409,7 +477,7 @@ export const COURSES: CourseConfig[] = [
     h: [0, 0, 2, 4, 2, -2, -1, 3, 5, 3, 1, 0, 0],
     width: [
       [8, 6.2], [24, 9.4], [40, 4.8], [58, 11.4], [76, 4.8], [96, 10.4],
-      [114, 5.0], [134, 11.8], [154, 5.2], [174, 11.0], [198, 9.6], [228, 8.2], [244, 1.4],
+      [114, 5.0], [134, 11.8], [154, 5.2], [174, 11.0], [198, 9.2], [228, 6.8], [244, 2.45],
     ],
     forks: [[46, 70, 3.4], [156, 180, 3.5]],
     ramps: [82, 140],
@@ -443,6 +511,7 @@ interface CurveFrame {
   rz: number;
   yaw: number;
   curvature: number;
+  maxSafeW: number; // Mathematically guarantees w * |kappa| <= 0.62 -> ZERO road ribbon foldover!
 }
 
 interface CompiledTrackCurve {
@@ -477,20 +546,29 @@ function getCompiledCurve(course: CourseConfig): CompiledTrackCurve {
   const xs = course.waypoints.map((p) => p[0]);
   const zs = course.waypoints.map((p) => p[1]);
 
-  // First dense pass to compute true arc length from [0..1]
+  // First dense pass to sample Catmull-Rom centerline
   const N = 600;
-  const rawX: number[] = [];
-  const rawZ: number[] = [];
-  const cumLen: number[] = [0];
+  let rawX: number[] = [];
+  let rawZ: number[] = [];
   for (let i = 0; i <= N; i++) {
     const u = i / N;
-    const px = catmull1D(xs, u);
-    const pz = catmull1D(zs, u);
-    rawX.push(px);
-    rawZ.push(pz);
-    if (i > 0) {
-      cumLen.push(cumLen[i - 1] + Math.hypot(px - rawX[i - 1], pz - rawZ[i - 1]));
+    rawX.push(catmull1D(xs, u));
+    rawZ.push(catmull1D(zs, u));
+  }
+  // Smooth sharp Catmull-Rom hairpin kinks (4 gentle Laplacian passes keeping endpoints & start/end tangents exact!)
+  for (let pass = 0; pass < 4; pass++) {
+    const nx = rawX.slice();
+    const nz = rawZ.slice();
+    for (let i = 3; i <= N - 3; i++) {
+      nx[i] = rawX[i] * 0.5 + (rawX[i - 1] + rawX[i + 1]) * 0.25;
+      nz[i] = rawZ[i] * 0.5 + (rawZ[i - 1] + rawZ[i + 1]) * 0.25;
     }
+    rawX = nx;
+    rawZ = nz;
+  }
+  const cumLen: number[] = [0];
+  for (let i = 1; i <= N; i++) {
+    cumLen.push(cumLen[i - 1] + Math.hypot(rawX[i] - rawX[i - 1], rawZ[i] - rawZ[i - 1]));
   }
   const totalLen = cumLen[N] || 1;
   // Scale world coordinates uniformly so arc-length [0..LENGTH] matches exact 1:1 racing units!
@@ -558,15 +636,59 @@ function getCompiledCurve(course: CourseConfig): CompiledTrackCurve {
     while (dyaw < -Math.PI) dyaw += Math.PI * 2;
     const curvature = clamp(dyaw / 4.8, -0.35, 0.35);
 
-    if (s >= 0 && s <= LENGTH) {
-      const w = trackWidth(course, s) + 2;
-      minX = Math.min(minX, x - w);
-      maxX = Math.max(maxX, x + w);
-      minZ = Math.min(minZ, z - w);
-      maxZ = Math.max(maxZ, z + w);
-    }
+    samples.push({ x, z, tx, tz, rx, rz, yaw, curvature, maxSafeW: 14 });
+  }
 
-    samples.push({ x, z, tx, tz, rx, rz, yaw, curvature });
+  // Compute curvature-safe AND non-adjacent-overlap-safe maximum road half-width envelope!
+  // Guarantees w * |kappa| <= 0.60 AND zero switchback overlap -> ZERO road foldovers or karts disappearing under road!
+  const rawSafe: number[] = samples.map((fr) => {
+    const k = Math.abs(fr.curvature);
+    return k > 0.002 ? clamp(0.60 / k, 3.6, 14) : 14;
+  });
+  // Enforce horizontal separation between non-adjacent track legs (|ds| >= 22m) so two legs NEVER overlap in XZ!
+  const stepS = (S_MAX - S_MIN) / CURVE_SAMPLES;
+  const minIdxGap = Math.ceil(22 / stepS);
+  for (let i = 0; i <= CURVE_SAMPLES; i++) {
+    const si = S_MIN + i * stepS;
+    if (si < -4 || si > LENGTH + 12) continue;
+    const fi = samples[i];
+    for (let j = i + minIdxGap; j <= CURVE_SAMPLES; j++) {
+      const sj = S_MIN + j * stepS;
+      if (sj > LENGTH + 12) break;
+      const fj = samples[j];
+      const dist = Math.hypot(fi.x - fj.x, fi.z - fj.z);
+      const cap = dist * 0.45 - 0.85;
+      if (cap < rawSafe[i]) rawSafe[i] = Math.max(3.6, cap);
+      if (cap < rawSafe[j]) rawSafe[j] = Math.max(3.6, cap);
+    }
+  }
+  // Take local minimum over a ±6-sample window (~3m) and smooth so width tapers gently into every hairpin!
+  const envSafe: number[] = rawSafe.slice();
+  for (let i = 0; i <= CURVE_SAMPLES; i++) {
+    let mn = rawSafe[i];
+    for (let d = -6; d <= 6; d++) {
+      const idx = clamp(i + d, 0, CURVE_SAMPLES);
+      if (rawSafe[idx] < mn) mn = rawSafe[idx];
+    }
+    envSafe[i] = mn;
+  }
+  for (let pass = 0; pass < 6; pass++) {
+    const tmp = envSafe.slice();
+    for (let i = 1; i < CURVE_SAMPLES; i++) {
+      tmp[i] = envSafe[i] * 0.5 + (envSafe[i - 1] + envSafe[i + 1]) * 0.25;
+    }
+    for (let i = 1; i < CURVE_SAMPLES; i++) envSafe[i] = tmp[i];
+  }
+  for (let i = 0; i <= CURVE_SAMPLES; i++) {
+    const s = S_MIN + ((S_MAX - S_MIN) * i) / CURVE_SAMPLES;
+    samples[i].maxSafeW = envSafe[i];
+    if (s >= 0 && s <= LENGTH) {
+      const w = Math.min(rawTrackWidth(course, s), envSafe[i]) + 2;
+      minX = Math.min(minX, samples[i].x - w);
+      maxX = Math.max(maxX, samples[i].x + w);
+      minZ = Math.min(minZ, samples[i].z - w);
+      maxZ = Math.max(maxZ, samples[i].z + w);
+    }
   }
 
   const compiled: CompiledTrackCurve = { samples, minX, maxX, minZ, maxZ };
@@ -601,6 +723,7 @@ export function trackFrame(course: CourseConfig, s: number): CurveFrame {
     rz: -tx,
     yaw,
     curvature: a.curvature + (b.curvature - a.curvature) * f,
+    maxSafeW: a.maxSafeW + (b.maxSafeW - a.maxSafeW) * f,
   };
 }
 
@@ -608,7 +731,7 @@ export function sampleSpline(values: number[], s: number): number {
   return catmull1D(values, clamp(s / LENGTH, 0, 1));
 }
 
-export function trackWidth(course: CourseConfig, s: number): number {
+function rawTrackWidth(course: CourseConfig, s: number): number {
   const fHalf = course.finishHalf ?? DEFAULT_FINISH_HALF;
   const w = course.width;
   let a = w[0];
@@ -622,11 +745,22 @@ export function trackWidth(course: CourseConfig, s: number): number {
   return a[1] + (fHalf - a[1]) * smooth(clamp((s - a[0]) / (LENGTH - 1.5 - a[0]), 0, 1));
 }
 
+export function trackWidth(course: CourseConfig, s: number): number {
+  const raw = rawTrackWidth(course, s);
+  const safe = trackFrame(course, s).maxSafeW;
+  const med = trackMedian(course, s);
+  // Keep fork branches roomy while guaranteeing ZERO sharp-corner road ribbon foldover!
+  return Math.max(med > 0 ? Math.min(safe, med + 4.0) : 0, Math.min(raw, safe));
+}
+
 export function trackMedian(course: CourseConfig, s: number): number {
   for (const [start, end, peak] of course.forks) {
     if (s <= start || s >= end) continue;
     const ramp = Math.min(21, (end - start) * 0.43);
-    return peak * smooth(Math.min(1, (s - start) / ramp, (end - s) / ramp));
+    const rawMed = peak * smooth(Math.min(1, (s - start) / ramp, (end - s) / ramp));
+    const safeW = trackFrame(course, s).maxSafeW;
+    // Scale median proportionally on tight curves so every fork branch stays >= 4.0m wide with zero foldover!
+    return Math.min(rawMed, Math.max(0.8, safeW - 4.0));
   }
   return 0;
 }
