@@ -164,7 +164,7 @@ export default function TeslariderApp() {
     }
   }, [parsed]);
 
-  // Global Keyboard Shortcuts: 1/2/3/V camera switch, Space pause, Esc close modals
+  // Global Keyboard Shortcuts: 1/2/3/4/V camera switch, Space pause, Esc close modals
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const tag = (e.target as HTMLElement)?.tagName;
@@ -172,8 +172,9 @@ export default function TeslariderApp() {
       if (e.key === '1') engineRef.current?.setViewMode('mixed');
       else if (e.key === '2') engineRef.current?.setViewMode('third');
       else if (e.key === '3') engineRef.current?.setViewMode('first');
+      else if (e.key === '4') engineRef.current?.setViewMode('wide');
       else if (e.key === 'v' || e.key === 'V') {
-        const seq = ['mixed', 'third', 'first'] as const;
+        const seq = ['mixed', 'third', 'first', 'wide'] as const;
         const next = seq[(seq.indexOf(hud.viewMode) + 1) % seq.length];
         engineRef.current?.setViewMode(next);
       } else if (e.key === 'Escape') {
@@ -449,7 +450,7 @@ export default function TeslariderApp() {
         </button>
       )}
 
-      {/* Real-Time 3-Mode Camera Switcher (Racing state) */}
+      {/* Real-time camera switcher */}
       {!garageOpen && isRacing && (
         <CameraSwitcher
           courseName={hud.courseName}
@@ -469,7 +470,8 @@ export default function TeslariderApp() {
       {/* Nano Banana 3 Live Driver Reaction Portrait Card */}
       {!garageOpen && hud.reaction.visible && (
         <aside className="reaction-card" style={{ borderColor: hud.reaction.color }}>
-          <img src={hud.reaction.portraitUrl} alt={hud.reaction.name} />
+          <img src={hud.reaction.portraitUrl} alt={DRIVERS[hud.reaction.driverId].species} />
+          <span className="reaction-species">{DRIVERS[hud.reaction.driverId].species}</span>
           <div className="reaction-meta">
             <span className="reaction-name">{hud.reaction.name}</span>
             <span className="reaction-mood">{hud.reaction.moodLabel}</span>

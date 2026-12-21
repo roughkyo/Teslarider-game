@@ -1,7 +1,7 @@
 'use client';
 
 import React from 'react';
-import { Camera, Eye, Video } from 'lucide-react';
+import { Camera, Eye, Scan, Video } from 'lucide-react';
 import type { CameraViewMode, ThirdSubAngle } from '@/types/game';
 
 interface CameraSwitcherProps {
@@ -32,7 +32,6 @@ export default function CameraSwitcher(props: CameraSwitcherProps) {
         <span className="camera-live-tag">{props.activeCameraLabel}</span>
       </div>
 
-      {/* User Requirement #4: Real-time 3-mode camera switch */}
       <div className="camera-mode-pills" role="group" aria-label="관람 시점 모드">
         <button
           className={props.viewMode === 'mixed' ? 'active' : ''}
@@ -55,10 +54,17 @@ export default function CameraSwitcher(props: CameraSwitcherProps) {
         >
           <Eye size={13} /> 1인칭 콕핏
         </button>
+        <button
+          className={props.viewMode === 'wide' ? 'active' : ''}
+          onClick={() => props.onSetViewMode('wide')}
+          title="선두권을 흔들림 없이 넓게 관전 (단축키 4)"
+        >
+          <Scan size={13} /> 넓은 관전
+        </button>
       </div>
 
       <div className="camera-sub-row">
-        <span>단축키 [1·2·3 / V] · 좌클릭 드래그 회전</span>
+        <span>단축키 [1·2·3·4 / V] · 좌클릭 드래그 회전</span>
         <div className="cluster" style={{ gap: 6 }}>
           {props.viewMode === 'third' && (
             <button className="sub-angle-btn" onClick={props.onCycleThirdAngle}>

@@ -42,7 +42,7 @@ export default function GarageModal({ open, driverIndex, onClose, onStep, onDrag
             TESLARIDER <span style={{ color: '#ffdb4d' }}>GT</span>
           </strong>
           <div style={{ color: '#53f6e2', fontSize: 13, fontWeight: 800, marginTop: 4 }}>
-            블렌더 PBR 로드스터 · 픽사풍 32종 3D 드라이버 ({driverIndex + 1}/32) · {driver.finishName}
+            동물 라이더 {driverIndex + 1} / {DRIVERS.length} · {driver.finishName}
           </div>
         </div>
         <button className="ghost" style={{ pointerEvents: 'auto' }} onClick={onClose}>
@@ -73,20 +73,11 @@ export default function GarageModal({ open, driverIndex, onClose, onStep, onDrag
           <button className="ghost icon-only" aria-label="이전 차량" onClick={() => onStep(-1)}>
             <ChevronLeft size={20} />
           </button>
-          <img className="garage-portrait" src={driver.portraitUrl} alt={driver.species} />
-          <div style={{ minWidth: 155, textAlign: 'left' }}>
-            <div style={{ fontSize: 16, fontWeight: 900 }}>{driver.species} 드라이버</div>
-            <div style={{ fontSize: 12, color: '#53f6e2', fontWeight: 700 }}>{driver.finishName}</div>
+          <img className="garage-portrait" style={{ borderColor: driver.accent }} src={driver.portraitUrl} alt={driver.species} />
+          <div className="garage-bio" aria-live="polite">
+            <div style={{ fontSize: 18, fontWeight: 900 }}>{driver.species}</div>
+            <div style={{ fontSize: 13, color: '#53f6e2', fontWeight: 700 }}>{driver.quote}</div>
           </div>
-          <span
-            style={{
-              width: 18,
-              height: 18,
-              borderRadius: '50%',
-              background: driver.livery,
-              border: '2px solid rgba(255,255,255,0.75)',
-            }}
-          />
           <button className="ghost icon-only" aria-label="다음 차량" onClick={() => onStep(1)}>
             <ChevronRight size={20} />
           </button>

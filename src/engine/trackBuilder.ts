@@ -139,6 +139,13 @@ function applyBlenderObstacle(entry: PendingObsUpgrade) {
       arm.scale.x = entry.reach / baseXZ;
       entry.holder.userData.rotorBar = arm;
     }
+  } else if (entry.key === 'reverse') {
+    entry.holder.userData.parts = clone.children;
+    entry.holder.userData.lastHP = undefined;
+    for (const piece of clone.children) {
+      piece.userData.rest = piece.position.clone();
+      if (piece.name.startsWith('Crack_')) piece.visible = false;
+    }
   } else if (entry.key === 'bumper' && entry.radius) {
     const sMul = entry.scale ?? 1.0;
     clone.scale.set(entry.radius, 0.82 * sMul, entry.radius);
@@ -168,6 +175,58 @@ function applyBlenderObstacle(entry: PendingObsUpgrade) {
     clone.scale.setScalar(1.08);
   }
   entry.holder.add(clone);
+}
+
+// Each exported part has a local origin at its centre. Always derive transforms
+// from the rest pose so rapid hits, async loads and restarts cannot accumulate drift.
+export function updateReverseBarrier(o: ObstacleEntity, dt: number, reduced: boolean) {
+  const pivot = o.obj.userData.revPivot as THREE.Group;
+  const hp = o.hp ?? 3;
+  const impact = reduced ? 0 : o.hitAnim ?? 0;
+  if (!hp) o.breakAnim = Math.min(1, (o.breakAnim ?? 0) + dt / (reduced ? 0.14 : 0.74));
+  const t = hp ? 0 : o.breakAnim ?? 0;
+  pivot.visible = t < 1;
+  pivot.rotation.x = hp ? (3 - hp) * 0.044 + Math.sin(impact * 13) * impact * 0.1 : 0;
+  if (!pivot.visible) return;
+  const parts = pivot.userData.parts as THREE.Object3D[] | undefined;
+  if (!parts) {
+    pivot.scale.y = 1 - t;
+    return;
+  }
+  if (pivot.userData.lastHP === hp && hp > 0) return;
+  pivot.userData.lastHP = hp;
+  pivot.scale.y = 1;
+  for (const [index, piece] of parts.entries()) {
+    const name = piece.name;
+    if (name.startsWith('Cell_')) {
+      piece.visible = Number(name.slice(5)) < hp;
+      continue;
+    }
+    if (name.startsWith('Crack_')) {
+      piece.visible = hp > 0 && hp <= (name === 'Crack_1' ? 2 : 1);
+      continue;
+    }
+    const rest = piece.userData.rest as THREE.Vector3;
+    const shard = name.startsWith('Shard_');
+    const direction = rest.x < -0.117 ? -1 : 1;
+    const split = shard && hp <= 1 ? 1 : 0;
+    piece.position.copy(rest);
+    piece.position.x += split * direction * 0.026;
+    piece.position.z += split * Math.sin(index * 3.8) * 0.026;
+    piece.rotation.set(0, 0, 0);
+    piece.scale.setScalar(split ? 0.957 : 1);
+    if (hp) continue;
+    // Local ballistic trajectories, with a short ground bounce and a final dissolve.
+    if (!reduced) {
+      const u = (index * 0.618034) % 1;
+      const lift = rest.y + (1.4 + u * 2.5) * t - 5.9 * t * t;
+      piece.position.x += direction * (0.85 + u * 1.42) * t;
+      piece.position.y = lift < 0.07 ? 0.07 + Math.abs(lift - 0.07) * 0.13 : lift;
+      piece.position.z += (o.hitDirZ || 1) * (0.46 + 1.24 * (1 - u)) * t;
+      piece.rotation.set((u - 0.36) * 8 * t, direction * t * 3, (shard ? 5 : 2) * direction * t);
+    }
+    piece.scale.multiplyScalar(reduced ? 1 - t : Math.min(1, (1 - t) * 3.2));
+  }
 }
 
 function startLoadingBlenderObstacles() {
@@ -889,7 +948,8 @@ export function buildCourseTrack(
     const w = trackWidth(course, s) + runoffExtra + 0.35;
     const g = addGroup(trackGroup);
     alignOnTrack(g, s, 0, 0);
-    if (isFinish) g.userData.finishPost = true;
+    g.userData.gantryHalfWidth = w;
+    g.userData.finishPost = isFinish;
 
     // Metallic lattice steel support pylons
     for (const k of [-1, 1]) {
@@ -913,8 +973,7 @@ export function buildCourseTrack(
       c.textBaseline = 'middle';
       c.fillText(word, sw / 2, sh / 2 + 2);
     });
-    const banner = addMesh(g, SHARED_GEO.cube, keep(new THREE.MeshBasicMaterial({ map: keep(signTex) })), 0, 5.85, 0.39, spanW * 0.94, 1.05, 0.08);
-    banner.userData.finishPost = isFinish;
+    addMesh(g, SHARED_GEO.cube, keep(new THREE.MeshBasicMaterial({ map: keep(signTex) })), 0, 5.85, 0.39, spanW * 0.94, 1.05, 0.08);
 
     // Signature FIA 5-Pod F1 Starting Signal Lights hanging under Start Gantry!
     if (isStart) {
@@ -942,6 +1001,7 @@ export function buildCourseTrack(
     const bw = trackWidth(course, bs) + runoffExtra + 0.3;
     const br = addGroup(trackGroup);
     alignOnTrack(br, bs, 0, 0);
+    br.userData.gantryHalfWidth = bw;
     for (const k of [-1, 1]) {
       addMesh(br, SHARED_GEO.cube, '#1c293a', k * bw, 3.85, 0, 0.48, 7.7, 0.9);
       const p = trackPoint(course, k * bw, bs, 0);
@@ -1672,12 +1732,12 @@ export function buildCourseTrack(
 
   // Reverse Traps (Blender 3D Holographic Gate) & Titanium Thumbtacks (Blender 3D Spike)!
   const revTex = makeCanvasTexture(128, 128, (c, w, h) => {
-    c.fillStyle = '#360c18';
+    c.fillStyle = '#202d3d';
     c.fillRect(0, 0, w, h);
-    c.strokeStyle = '#ff4b72';
+    c.strokeStyle = '#ed6b25';
     c.lineWidth = 10;
     c.strokeRect(6, 6, w - 12, h - 12);
-    c.fillStyle = '#ff6b8b';
+    c.fillStyle = '#ffe69b';
     c.font = '900 54px Arial';
     c.textAlign = 'center';
     c.textBaseline = 'middle';
@@ -1694,48 +1754,10 @@ export function buildCourseTrack(
     const { s, x } = spot;
     const obj = addGroup(trackGroup);
     alignOnTrack(obj, s, x, 0);
-    // Pivot holds BOTH the Blender 3D Reverse Gate AND progressive crack/durability HUD so they lean & collapse together!
-    const pivot = addGroup(obj, 0, 0, 0);
-    const gateBody = addGroup(pivot, 0, 0, 0);
-    addMesh(gateBody, SHARED_GEO.cube, revMat, 0, 0.56, 0, 1.56, 0.96, 0.34);
-    mountBlenderObstacle({ key: 'reverse', holder: gateBody });
-
-    // Top 3-Pip Durability Indicator (3 -> 2 -> 1 -> shattered!)
-    const pipMatFull = getMaterial('#ff4f7a', false);
-    const hpPips: THREE.Mesh[] = [];
-    for (let pi = 0; pi < 3; pi++) {
-      const px = (pi - 1) * 0.36;
-      const pip = addMesh(pivot, SHARED_GEO.cube, pipMatFull, px, 1.24, 0, 0.28, 0.11, 0.14);
-      hpPips.push(pip);
-    }
-
-    // Progressive Jagged Crack Overlay across front & back of the Reverse Gate glass!
-    const crackMat = getMaterial('#12070c', false);
-    const sparkEdgeMat = getMaterial('#ffdf58', false);
-    const crackStage1 = addGroup(pivot, 0, 0.56, 0);
-    for (const zSide of [-0.21, 0.21]) {
-      const c1 = addMesh(crackStage1, SHARED_GEO.cube, crackMat, -0.18, 0.06, zSide, 0.68, 0.055, 0.025);
-      c1.rotation.z = 0.52;
-      const c2 = addMesh(crackStage1, SHARED_GEO.cube, sparkEdgeMat, 0.16, -0.08, zSide, 0.46, 0.035, 0.028);
-      c2.rotation.z = -0.68;
-    }
-    crackStage1.visible = false;
-
-    const crackStage2 = addGroup(pivot, 0, 0.56, 0);
-    for (const zSide of [-0.22, 0.22]) {
-      const c3 = addMesh(crackStage2, SHARED_GEO.cube, crackMat, 0.12, 0.10, zSide, 0.88, 0.068, 0.028);
-      c3.rotation.z = -0.44;
-      const c4 = addMesh(crackStage2, SHARED_GEO.cube, crackMat, -0.26, -0.14, zSide, 0.62, 0.06, 0.028);
-      c4.rotation.z = 0.85;
-      const c5 = addMesh(crackStage2, SHARED_GEO.cube, sparkEdgeMat, 0.0, 0.02, zSide, 0.96, 0.04, 0.032);
-      c5.rotation.z = 0.18;
-    }
-    crackStage2.visible = false;
-
+    const pivot = addGroup(obj);
     obj.userData.revPivot = pivot;
-    obj.userData.hpPips = hpPips;
-    obj.userData.crackStage1 = crackStage1;
-    obj.userData.crackStage2 = crackStage2;
+    addMesh(pivot, SHARED_GEO.cube, revMat, 0, 0.56, 0, 1.56, 0.96, 0.34);
+    mountBlenderObstacle({ key: 'reverse', holder: pivot });
     obj.visible = !!level;
     obstacles.push({
       kind: 'V',
@@ -1753,6 +1775,20 @@ export function buildCourseTrack(
     });
   }
 
+  const addTack = (s: number, x: number) => {
+    const obj = addGroup(trackGroup);
+    alignOnTrack(obj, s, x, 0);
+    addMesh(obj, SHARED_GEO.disk, '#182121', 0, 0.072, 0, 0.52, 0.133, 0.52);
+    addMesh(obj, SHARED_GEO.disk, getMaterial('#c5fc2e', false), 0, 0.153, 0, 0.485, 0.068, 0.485);
+    addMesh(obj, SHARED_GEO.disk, '#384321', 0, 0.212, 0, 0.35, 0.081, 0.35);
+    addMesh(obj, SHARED_GEO.cone, '#eeffff', 0, 0.606, 0, 0.205, 0.83, 0.205);
+    const ring = addMesh(obj, SHARED_GEO.hoop, getMaterial('#d8ff5c', false), 0, 0.068, 0, 0.64, 0.64, 1);
+    ring.rotation.x = -PI / 2;
+    mountBlenderObstacle({ key: 'tack', holder: obj });
+    obj.visible = !!level;
+    obstacles.push({ kind: 'T', s, x, r: 0.44, reach: 0.44, spin: 0, phase: 0, obj });
+  };
+
   const allTackRows: [number, ...number[]][] = [
     ...course.tackRows,
     [LENGTH - 50, -2.0, 2.0],
@@ -1760,19 +1796,7 @@ export function buildCourseTrack(
   for (const [rawS, ...xs] of allTackRows) {
     for (const rawX of xs) {
       const spot = findCleanSpot(rawS, rawX, 0.76, 0.68, 0.25);
-      if (!spot) continue;
-      const { s, x } = spot;
-      const obj = addGroup(trackGroup);
-      alignOnTrack(obj, s, x, 0);
-      addMesh(obj, SHARED_GEO.disk, '#182121', 0, 0.072, 0, 0.52, 0.133, 0.52);
-      addMesh(obj, SHARED_GEO.disk, getMaterial('#c5fc2e', false), 0, 0.153, 0, 0.485, 0.068, 0.485);
-      addMesh(obj, SHARED_GEO.disk, '#384321', 0, 0.212, 0, 0.35, 0.081, 0.35);
-      addMesh(obj, SHARED_GEO.cone, '#eeffff', 0, 0.606, 0, 0.205, 0.83, 0.205);
-      const ring = addMesh(obj, SHARED_GEO.hoop, getMaterial('#d8ff5c', false), 0, 0.068, 0, 0.64, 0.64, 1);
-      ring.rotation.x = -PI / 2;
-      mountBlenderObstacle({ key: 'tack', holder: obj });
-      obj.visible = !!level;
-      obstacles.push({ kind: 'T', s, x, r: 0.44, reach: 0.44, spin: 0, phase: 0, obj });
+      if (spot) addTack(spot.s, spot.x);
     }
   }
 
@@ -1888,6 +1912,26 @@ export function buildCourseTrack(
     else x = clampRowX(s, rawX, 1.15);
     addPad(tp, s, x, 1.05);
   }
+
+  // Leave a clear tyre path down the middle, even at the narrowest finish.
+  // Search only after all existing items have claimed their original positions.
+  const addFinishTack = (distance: number, side: number) => {
+    for (const offset of [0, -0.7, 0.7, -1.4, 1.4, -2.1, 2.1]) {
+      const s = LENGTH - distance + offset;
+      if (s > LENGTH - 8 || obstacles.some((o) => o.kind === 'T' && Math.abs(o.s - s) < 3.1)) continue;
+      for (const lane of [1.7, 2.12, 1.48]) {
+        const x = clampRowX(s, side * lane, 0.68);
+        if (x * side >= 1.43 && isSpotClear(s, x, 0.76, 0.25)) {
+          addTack(s, x);
+          return;
+        }
+      }
+    }
+  };
+  const firstSide = course.id % 2 === 0 ? 1 : -1;
+  addFinishTack(20, firstSide);
+  addFinishTack(14.4, -firstSide);
+  addFinishTack(9.4, firstSide);
 
   // =========================================================================
   // 8. RICH F1 CIRCUIT ENVIRONMENT WITH TRACK CLEARANCE GUARD, COLLIDERS & OCCLUDERS!

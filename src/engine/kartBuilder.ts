@@ -846,6 +846,7 @@ function applyBlenderDriverToKart(car: THREE.Group, id: number) {
   const clone = proto.clone(true);
   let headPivot: THREE.Object3D | null = null;
   const arms: THREE.Object3D[] = [];
+  const eyes: THREE.Object3D[] = [];
 
   clone.traverse((child) => {
     if (child.name === 'Driver_Head_Pivot') {
@@ -853,6 +854,8 @@ function applyBlenderDriverToKart(car: THREE.Group, id: number) {
       child.rotation.order = 'YXZ';
     } else if (child.name === 'Driver_Arm_L' || child.name === 'Driver_Arm_R') {
       arms.push(child);
+    } else if (child.name === 'Lid_L' || child.name === 'Lid_R') {
+      eyes.push(child);
     }
     if ((child as THREE.Mesh).isMesh) {
       const mesh = child as THREE.Mesh;
@@ -897,6 +900,7 @@ function applyBlenderDriverToKart(car: THREE.Group, id: number) {
     face: null,
     head: headPivot || clone,
     ears: [],
+    eyes,
     arms,
     scarf: null,
   };
@@ -1113,6 +1117,28 @@ export function moodLabel(mood: string): string {
   return map[mood] || '주행 중';
 }
 
+function blinkEyes(eyes: THREE.Object3D[] | undefined, time: number, reduceMotion: boolean) {
+  const phase = time % 2.63;
+  const blink = !reduceMotion && phase < 0.14;
+  if (eyes) {
+    const openness = blink ? 0.06 + 0.94 * Math.abs(1 - phase / 0.07) : 1;
+    for (const eye of eyes) eye.scale.y = openness;
+  }
+  return blink;
+}
+
+// Short poses between turns of the garage display. Never affect racing physics.
+export function poseGarageDriver(car: THREE.Object3D, id: number, t: number, reduceMotion: boolean) {
+  const driver = (car.userData as KartUserData).driver.userData;
+  if (!driver.isBlenderDriver) return;
+  const head = driver.head as THREE.Object3D;
+  blinkEyes(driver.eyes, t + id, reduceMotion);
+  const beat = reduceMotion ? 0 : Math.max(0, sin(t * 1.6 + id)) ** 4;
+  const tilt = id === 4 ? 0.24 : id % 2 ? -0.08 : 0.08;
+  const nod = id === 1 ? 0.17 : id === 32 ? -0.16 : 0.06;
+  head.rotation.set(beat * nod, reduceMotion ? 0 : 0.13 * sin(t * 1.3 + id), beat * tilt);
+}
+
 export function animateKart(
   a: RacerState,
   course: CourseConfig,
@@ -1132,12 +1158,13 @@ export function animateKart(
     face: THREE.Mesh | null;
     head: THREE.Object3D;
     ears: THREE.Mesh[];
+    eyes?: THREE.Object3D[];
     arms: THREE.Object3D[];
     scarf: THREE.Mesh | null;
   };
 
   const mood = moodOf(a, finishers, prizeList, order, raceTime, ready);
-  const blink = (t + a.seed) % 2.63 < 0.105;
+  const blink = blinkEyes(dData.eyes, t + a.seed, reduceMotion);
   const stunned = mood === 'stun';
   const sad = mood === 'bad' || mood === 'cry';
   const stride = ready ? t * 2.3 + a.i : t * 17 + a.seed;

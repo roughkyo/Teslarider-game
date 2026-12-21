@@ -31,8 +31,8 @@ import {
   trackYaw,
 } from './tracks';
 import { SHARED_GEO, addMesh, makeCanvasTexture } from './geometry';
-import { animateKart, buildTeslariderKart, createGroundThrusterCloud, moodLabel, moodOf } from './kartBuilder';
-import { type OccluderEntry, buildCourseTrack } from './trackBuilder';
+import { animateKart, buildTeslariderKart, createGroundThrusterCloud, moodLabel, moodOf, poseGarageDriver } from './kartBuilder';
+import { type OccluderEntry, buildCourseTrack, updateReverseBarrier } from './trackBuilder';
 import {
   type PhysicsContext,
   coneElevation,
@@ -190,8 +190,9 @@ export class RaceEngine {
   private slowRate = 1;
   private highlight = 0;
   private lastHighlight = -9;
-  private photoUntil = 0;
-  private nextDuel = 0;
+  private highlightStage = 0;
+  private previousLeader: RacerState | null = null;
+  private rocketJump = false;
   private celebrate = 0;
   private recordHoldAfterResult = 0;
   private lastHudSnapshot: HudSnapshot | null = null;
@@ -214,6 +215,7 @@ export class RaceEngine {
   private decisiveApplausePlayed = false;
 
   private confettiPieces: ConfettiPiece[] = [];
+  private startFxTimer = 0;
   private finishFxTimer = 0;
   private fireworkTimer = 0;
   private shadowMat: THREE.MeshBasicMaterial;
@@ -408,6 +410,7 @@ export class RaceEngine {
 
   public setViewMode(mode: CameraViewMode) {
     this.tv.viewMode = mode;
+    if (mode === 'wide') this.tv.userZoom = this.tv.userZoomTarget = 1;
     this.tv.orbitYaw = 0;
     this.tv.orbitPitch = 0;
     this.tv.initial = false;
@@ -417,7 +420,9 @@ export class RaceEngine {
         ? '🎥 1·3인칭 혼합 관람 (자동 중계)'
         : mode === 'third'
           ? `🏎️ 3인칭 관람 (${this.tv.thirdSubAngle === 'front' ? '정면 중계' : this.tv.thirdSubAngle === 'drone' ? '항공 시점' : '후방 추적'})`
-          : '👁️ 1인칭 운전석 콕핏 모드',
+          : mode === 'wide'
+            ? '넓은 관전 · 높은 후방 시점'
+            : '👁️ 1인칭 운전석 콕핏 모드',
     );
     this.pushHud(true);
   }
@@ -502,12 +507,13 @@ export class RaceEngine {
     this.phase = 'count';
     this.countdown = 3.06;
     this.lastCountBeep = 4;
+    this.startFxTimer = 0;
     this.finishFxTimer = 0;
     this.fireworkTimer = 0;
     this.cueText = '3';
     this.cueNote = false;
     this.confettiPieces = [];
-    // Immediately kick off theme-matched Finish Line celebration FX (petals/confetti/snow/fireworks) right on game start!
+    // Use the current start grid as the first theme effect origin.
     this.stepThemeCelebrationFx(0.1, true);
     this.pushHud(true);
   }
@@ -550,19 +556,7 @@ export class RaceEngine {
         o.hp = o.maxHp ?? 3;
         o.breakAnim = 0;
         o.obj.visible = !!this.skillLevel;
-        const pivot = o.obj.userData.revPivot as THREE.Object3D | undefined;
-        if (pivot) {
-          pivot.visible = true;
-          pivot.position.set(0, 0, 0);
-          pivot.rotation.set(0, 0, 0);
-          pivot.scale.setScalar(1);
-        }
-        const c1 = o.obj.userData.crackStage1 as THREE.Object3D | undefined;
-        const c2 = o.obj.userData.crackStage2 as THREE.Object3D | undefined;
-        if (c1) c1.visible = false;
-        if (c2) c2.visible = false;
-        const pips = o.obj.userData.hpPips as THREE.Mesh[] | undefined;
-        if (pips) pips.forEach((p) => { p.visible = true; });
+        updateReverseBarrier(o, 0, this.reduceMotion);
       }
     }
     this.recordHoldAfterResult = 0;
@@ -677,8 +671,11 @@ export class RaceEngine {
     this.prizeList = [];
     this.raceTime = this.realTime = this.acc = this.zoom = this.highlight = this.celebrate = this.recordHoldAfterResult = 0;
     this.lastHighlight = -9;
+    this.highlightStage = 0;
+    this.previousLeader = null;
+    this.rocketJump = false;
     this.slowRate = 1;
-    this.photoUntil = this.nextDuel = this.reportEnd = this.reportPriority = this.impactEnd = 0;
+    this.reportEnd = this.reportPriority = this.impactEnd = 0;
     this.stormAt = 4.6 + Math.random() * 2.8;
     this.stormCount = 0;
     this.stormWarned = false;
@@ -702,30 +699,22 @@ export class RaceEngine {
         o.hp = o.maxHp ?? 3;
         o.breakAnim = 0;
         o.obj.visible = !!this.skillLevel;
-        const pivot = o.obj.userData.revPivot as THREE.Object3D | undefined;
-        if (pivot) {
-          pivot.visible = true;
-          pivot.position.set(0, 0, 0);
-          pivot.rotation.set(0, 0, 0);
-          pivot.scale.setScalar(1);
-        }
-        const c1 = o.obj.userData.crackStage1 as THREE.Object3D | undefined;
-        const c2 = o.obj.userData.crackStage2 as THREE.Object3D | undefined;
-        if (c1) c1.visible = false;
-        if (c2) c2.visible = false;
-        const pips = o.obj.userData.hpPips as THREE.Mesh[] | undefined;
-        if (pips) pips.forEach((p) => { p.visible = true; });
+        updateReverseBarrier(o, 0, this.reduceMotion);
       }
     }
 
     const positions = Array.from(names.keys());
-    if (randomSlots) shuffleArr(positions);
+    const driverIds = DRIVERS.map((driver) => driver.id);
+    if (randomSlots) {
+      shuffleArr(positions);
+      shuffleArr(driverIds);
+    }
 
     const course = COURSES[this.courseIndex];
     this.racers = names.map((name, i) => {
       const slot = positions[i];
       const x = (slot - (names.length - 1) * 0.5) * Math.min(2.15, 9.8 / Math.max(1, names.length));
-      const id = i % DRIVERS.length;
+      const id = driverIds[i];
       const obj = buildTeslariderKart(id, this.actorsGroup);
 
       const shadow = addMesh(this.actorsGroup, SHARED_GEO.plane, this.shadowMat, 0, 0, 0, 2.45 * 0.8, 1.56 * 0.8, 1);
@@ -868,7 +857,7 @@ export class RaceEngine {
         this.audio.startRaceMusic();
         this.cueText = 'START!';
         this.cueNote = false;
-        // Grand opening theme-matched celebration burst at BOTH Start Gate & Finish Line!
+        // Second burst as the lights go out.
         this.stepThemeCelebrationFx(0.1, true);
         this.pushHud(true);
       }
@@ -1013,49 +1002,7 @@ export class RaceEngine {
           this.particles.emitWindStreak(wp, -sin(ang) * 1.2, cos(ang) * 1.2, 1);
         }
       } else if (o.kind === 'V') {
-        // v7.2 Destructible Reverse Barrier visual feedback: progressive lean, jagged cracks, HP pips & dramatic collapse!
-        const hp = o.hp ?? o.maxHp ?? 3;
-        const pivot = o.obj.userData.revPivot as THREE.Object3D | undefined;
-        const pips = o.obj.userData.hpPips as THREE.Mesh[] | undefined;
-        const c1 = o.obj.userData.crackStage1 as THREE.Object3D | undefined;
-        const c2 = o.obj.userData.crackStage2 as THREE.Object3D | undefined;
-        if (hp <= 0) {
-          o.breakAnim = Math.min(1, (o.breakAnim ?? 0.001) + rawDt * 2.45);
-          const b = o.breakAnim;
-          if (pivot) {
-            pivot.visible = b < 0.99;
-            pivot.rotation.x = b * 1.48;
-            pivot.rotation.z = (o.hitDirX || 0.4) * b * 0.62;
-            pivot.position.y = -b * 0.36;
-            const sc = Math.max(0.01, 1 - b * 0.72);
-            pivot.scale.set(1 + b * 0.14, sc, sc);
-          }
-          if (pips) pips.forEach((p) => { p.visible = false; });
-        } else if (pivot) {
-          pivot.visible = true;
-          const dmg = (o.maxHp ?? 3) - hp; // 0 = intact, 1 = cracked, 2 = critical
-          const shudder = ha > 0 ? sin(ha * PI * 4.5) * ha * 0.24 : 0;
-          const baseLean = dmg === 0 ? 0 : dmg === 1 ? 0.15 : 0.32;
-          const baseTilt = dmg === 2 ? 0.11 + 0.04 * sin(tSec * 18) : dmg === 1 ? -0.05 : 0;
-          pivot.rotation.x = baseLean + shudder;
-          pivot.rotation.z = baseTilt - (o.hitDirX || 0) * shudder * 0.8;
-          pivot.position.y = dmg === 2 ? -0.06 : 0;
-          const pop = ha > 0 ? 1 + 0.12 * sin(ha * PI * 2) * ha : 1;
-          pivot.scale.set(pop, 1 - dmg * 0.04, pop);
-          if (c1) c1.visible = dmg >= 1;
-          if (c2) c2.visible = dmg >= 2;
-          if (pips) {
-            for (let pi = 0; pi < pips.length; pi++) {
-              pips[pi].visible = pi < hp;
-              if (hp === 1 && pi === 0) {
-                const blink = 0.85 + 0.3 * sin(tSec * 22);
-                pips[pi].scale.setScalar(blink);
-              } else {
-                pips[pi].scale.setScalar(1);
-              }
-            }
-          }
-        }
+        updateReverseBarrier(o, this.phase === 'running' || this.phase === 'celebrating' ? rawDt : 0, this.reduceMotion);
       } else if (o.kind === 'F') {
         const blades = o.obj.userData.fanBlades as THREE.Object3D | undefined;
         if (blades) blades.rotation.z = tSec * 14.5 + o.phase;
@@ -1117,6 +1064,7 @@ export class RaceEngine {
 
     // Real-time Camera-to-Focus Building Occlusion Fade-Out (never lets buildings block spectator view!)
     this.updateBuildingOcclusion(camResult.hero, camResult.isFirstPerson, rawDt);
+    this.updateGantryVisibility(this.camera, this.tv.look, camResult.kind);
 
     // Render Main Viewport
     this.renderer.setScissorTest(false);
@@ -1140,7 +1088,9 @@ export class RaceEngine {
       this.renderer.setViewport(pipX, pipY, pipW, pipH);
       this.renderer.setScissor(pipX, pipY, pipW, pipH);
       this.renderer.clearDepth();
+      this.updateGantryVisibility(this.pipCamera, this.pipRacer.obj.position, 'pip');
       this.renderer.render(this.scene, this.pipCamera);
+      this.updateGantryVisibility(this.camera, this.tv.look, camResult.kind);
       this.renderer.setScissorTest(false);
       this.renderer.setViewport(0, 0, this.widthPx, this.heightPx);
     }
@@ -1164,6 +1114,24 @@ export class RaceEngine {
       this.lastHudPushMs = nowMs;
     }
   };
+
+  // A centre ray alone misses the edge of a sign close to the lens.
+  // Test each camera in the local frame of the gantry, including banked turns.
+  private updateGantryVisibility(camera: THREE.Camera, look: THREE.Vector3, kind: string) {
+    for (const { group } of this.occluders) {
+      const halfWidth = group.userData.gantryHalfWidth;
+      if (!halfWidth) continue;
+      const eye = group.worldToLocal(camera.position.clone());
+      const aim = group.worldToLocal(look.clone());
+      const nearLens = Math.abs(eye.z) < 3 && Math.abs(eye.x) < halfWidth + 3;
+      const t = eye.z / (eye.z - aim.z);
+      const crosses = t >= 0 && t <= 1 && Math.abs(eye.x + t * (aim.x - eye.x)) < halfWidth + 2;
+      const atFinish = group.userData.finishPost && kind !== 'fpv' &&
+        (kind === 'line' || kind === 'celebrate' || (Math.abs(aim.z) < 5 && Math.abs(aim.x) < halfWidth + 3));
+      const overhead = crosses && ((kind !== 'fpv' && kind !== 'grid') || eye.y + t * (aim.y - eye.y) > 3);
+      group.visible = !(nearLens || atFinish || overhead);
+    }
+  }
 
   private updateBuildingOcclusion(hero: RacerState | null, isFirstPerson: boolean, dt: number) {
     if (!this.occluders.length) return;
@@ -1224,15 +1192,18 @@ export class RaceEngine {
     this.fxCtx.clearRect(0, 0, this.widthPx, this.heightPx);
     this.garageYaw += dt * 0.34;
     this.garageZoom += (this.garageZoomTarget - this.garageZoom) * (1 - Math.exp(-dt * 12));
-    const r = 5.65 * this.garageZoom;
+    // Frame tall ears above the profile controls and keep the rotating kart in view.
+    const r = Math.max(7.05, 6.7 / this.garageCamera.aspect) * this.garageZoom;
     this.garageCamera.position.set(
       sin(this.garageYaw) * cos(this.garagePitch) * r,
       0.95 + sin(this.garagePitch) * r,
       cos(this.garageYaw) * cos(this.garagePitch) * r,
     );
-    this.garageCamera.lookAt(0, 1.08, 0);
-    if (this.garageRoot.children[0]) {
-      this.garageRoot.children[0].position.y = 0.03 * sin(t * 2.5);
+    this.garageCamera.lookAt(0, 0.79 + Math.max(0, 1 - this.garageZoom) * 1.6, 0);
+    const car = this.garageRoot.children[0];
+    if (car) {
+      car.position.y = this.reduceMotion ? 0 : 0.03 * sin(t * 2.5);
+      poseGarageDriver(car, this.garageIndex, t, this.reduceMotion);
     }
     this.renderer.setScissorTest(false);
     this.renderer.setViewport(0, 0, this.widthPx, this.heightPx);
@@ -1274,10 +1245,7 @@ export class RaceEngine {
           this.pipUntil = this.realTime + 2.6;
         },
         onMoment: (reason) => {
-          if (!this.slowMoEnabled || this.realTime - this.lastHighlight < 4.5 || this.tv.focus > LENGTH - 22) return;
-          this.eventName = reason;
-          this.lastHighlight = this.realTime;
-          this.highlight = 1.15;
+          if (reason.includes('점프')) this.rocketJump = true;
         },
         onSideCut: (tag, a, b) => this.triggerSideCut(tag, a, b || null),
         onReact: (a, force = false) => {
@@ -1466,54 +1434,48 @@ export class RaceEngine {
   }
 
   private updateSlowMo() {
-    const lead = this.order[Math.min(this.finishers.length, Math.max(0, this.order.length - 1))];
-    const second = this.order[this.finishers.length + 1];
-    if (!lead) return;
-    const finishRem = LENGTH - lead.s;
-    const close = !!second && lead.s > 20 && lead.s - second.s < 1.35 && Math.abs(lead.x - second.x) < 4.5;
-    const clash = close && (second.v > lead.v + 0.4 || lead.s - second.s < 0.46 || lead.s > LENGTH - 13);
-
-    if (!this.slowMoEnabled) {
-      this.highlight = this.photoUntil = 0;
-      this.slowRate = 1;
-      this.cueText = this.realTime < 0.75 ? 'START!' : '';
-      this.cueNote = false;
-      return;
-    }
-
-    if (clash && this.realTime >= this.nextDuel) {
-      this.triggerSideCut('battle', lead, second);
-      this.photoUntil = this.realTime + 1.45;
-      this.nextDuel = this.realTime + 5.8;
-      this.lastHighlight = this.realTime;
+    const [lead, second] = this.order;
+    const passed = !!this.previousLeader && lead !== this.previousLeader;
+    this.previousLeader = lead;
+    const jump = this.rocketJump;
+    this.rocketJump = false;
+    if (!this.slowMoEnabled || !lead || this.finishers.length || lead.s < LENGTH * 0.4) {
       this.highlight = 0;
-      this.audio.playSfx('duel', 0.72, true);
+    } else {
+      // One shot per sector. Never re-arm after reversing or when the next car finishes.
+      const remaining = LENGTH - lead.s;
+      const timeLeft = this.maxTimeSec - this.raceTime;
+      const final = remaining <= 1.8 || timeLeft <= 0.65;
+      const late = lead.s >= LENGTH * 0.68 || timeLeft <= 10;
+      const stage = final ? 3 : late ? 2 : 1;
+      const close = second && lead.s - second.s < 1.1 && Math.abs(lead.x - second.x) < 4.5;
+      const duel = close && (second.v > lead.v + 0.4 || lead.s - second.s < 0.4);
+      const eligible = stage > this.highlightStage && this.realTime - this.lastHighlight >= (final ? 3 : 8);
+      if (eligible && (final || lead.s < LENGTH * 0.88)) {
+        let reason = '';
+        if (final) reason = remaining > 1.8 ? '시간 종료 직전' : close ? '결승 초접전' : '선두 결승 직전';
+        else if (passed) reason = '선두 역전';
+        else if (jump) reason = '로켓 점프';
+        else if (duel) reason = '선두 초접전';
+        else if (!this.highlightStage && timeLeft <= 10) reason = '마지막 10초';
+        else if (!this.highlightStage && lead.s >= LENGTH * 0.82) reason = '파이널 구간 진입';
+
+        if (reason) {
+          this.highlightStage = stage;
+          this.lastHighlight = this.realTime;
+          this.highlight = final ? 1.35 : 1.1;
+          this.eventName = reason;
+          if (duel && !final) {
+            this.triggerSideCut('battle', lead, second);
+            this.audio.playSfx('duel', 0.72, true);
+          }
+        }
+      }
     }
-
-    const duelLeft = this.photoUntil - this.realTime;
-    const nearGoal = finishRem < 9.5 && finishRem > 0;
-    const rate =
-      duelLeft > 0
-        ? 0.18 + 0.22 * (1 - Math.min(1, duelLeft * 2.8, (1.45 - duelLeft) * 4))
-        : this.highlight > 0
-          ? close
-            ? 0.24
-            : 0.36
-          : 1;
-    const lineRate = nearGoal ? clamp(0.18 + finishRem * 0.039, 0.18, 0.55) : 1;
-    this.slowRate = Math.min(rate, lineRate);
-
-    const reason = nearGoal
-      ? close
-        ? '결승 초접전'
-        : '결승선 앞'
-      : duelLeft > 0
-        ? '초접전 배틀'
-        : this.highlight > 0
-          ? `하이라이트 · ${this.eventName}`
-          : '';
-    this.cueText = reason ? `${reason}  ×${this.slowRate.toFixed(2)}` : this.realTime < 0.75 ? 'START!' : '';
-    this.cueNote = !!reason;
+    const active = this.highlight > 0;
+    this.slowRate = active ? (this.highlightStage === 3 ? 0.38 : 0.48) : 1;
+    this.cueText = active ? `${this.eventName}  ×${this.slowRate.toFixed(2)}` : this.realTime < 0.75 ? 'START!' : '';
+    this.cueNote = active;
   }
 
   // =========================================================================
@@ -1526,7 +1488,7 @@ export class RaceEngine {
     ctx.clearRect(0, 0, W, H);
     if (this.phase === 'result') return;
 
-    if (this.phase === 'running' && hero && !this.reduceMotion) {
+    if (this.phase === 'running' && hero && this.tv.viewMode !== 'wide' && !this.reduceMotion) {
       const intensity = hero.boost > 0 ? 1 : hero.miniBoost > 0 ? 0.65 : hero.v > 14 ? (hero.v - 14) / 8 : 0;
       if (intensity > 0.08) {
         ctx.save();
@@ -1630,10 +1592,19 @@ export class RaceEngine {
     const course = COURSES[this.courseIndex];
     const theme = course.theme;
     const finishCenter = trackPoint(course, 0, LENGTH + 0.6, 5.2);
-    const startCenter = trackPoint(course, 0, 10.5, 4.8);
     const showStartSalute = this.phase === 'count' || (this.phase === 'running' && this.realTime < 4.2);
 
-    const emitAt = (origin: THREE.Vector3, isBurst: boolean, isFinish: boolean) => {
+    if (showStartSalute) {
+      this.startFxTimer -= dt;
+      if (burst || this.startFxTimer <= 0) {
+        this.startFxTimer = 0.27;
+        const s = Math.max(0, this.order[0]?.s ?? 0) + 1.6;
+        const height = theme === 'ice' ? 3.1 : theme === 'village' ? 1.9 : theme === 'jungle' ? 0.8 : 0;
+        this.particles.emitStart(theme, trackPoint(course, 0, s, height), burst, trackYaw(course, s));
+      }
+      return;
+    }
+    const emitAt = (origin: THREE.Vector3, isBurst: boolean) => {
       const mul = isBurst ? 2.4 : 1.0;
       if (theme === 'village') {
         // 🌸 Sakura Village: Pink Cherry Blossom Petals + soft sakura paper confetti!
@@ -1654,7 +1625,7 @@ export class RaceEngine {
         const gold = ['#ffdf46', '#ff9f2e', '#fff3b0', '#4bd4db', '#ffffff'];
         this.particles.emitConfetti3D(origin, gold, Math.round(8 * mul), 10.5, isBurst ? 5.8 : 3.0);
         if (isBurst) {
-          const fwPos = trackPoint(course, (Math.random() - 0.5) * 8, isFinish ? LENGTH + 1 : 14, 9.5 + Math.random() * 3.5);
+          const fwPos = trackPoint(course, (Math.random() - 0.5) * 8, LENGTH + 1, 9.5 + Math.random() * 3.5);
           this.particles.emitFirework(fwPos, gold);
         }
       } else if (theme === 'haunted') {
@@ -1662,7 +1633,7 @@ export class RaceEngine {
         const spooky = ['#8cff4d', '#b84dff', '#ff8824', '#4cf5ff'];
         this.particles.emitConfetti3D(origin, spooky, Math.round(5 * mul), 9.5, 3.8);
         if (isBurst) {
-          const fwPos = trackPoint(course, (Math.random() - 0.5) * 9, isFinish ? LENGTH + 1 : 14, 9.0 + Math.random() * 4.0);
+          const fwPos = trackPoint(course, (Math.random() - 0.5) * 9, LENGTH + 1, 9.0 + Math.random() * 4.0);
           this.particles.emitFirework(fwPos, spooky);
         }
       } else if (theme === 'volcano') {
@@ -1670,7 +1641,7 @@ export class RaceEngine {
         const lava = ['#ff4b1f', '#ffae2b', '#ffdf46', '#ff2a55'];
         this.particles.emitPetals(origin, lava, Math.round(5 * mul), 10.0);
         if (isBurst) {
-          const fwPos = trackPoint(course, (Math.random() - 0.5) * 9, isFinish ? LENGTH + 1 : 14, 9.2 + Math.random() * 4.0);
+          const fwPos = trackPoint(course, (Math.random() - 0.5) * 9, LENGTH + 1, 9.2 + Math.random() * 4.0);
           this.particles.emitFirework(fwPos, lava);
         }
       } else if (theme === 'cosmic') {
@@ -1678,7 +1649,7 @@ export class RaceEngine {
         const rainbow = ['#ff42c6', '#3ef6ff', '#ffea54', '#5eff8a', '#9b6bff'];
         this.particles.emitConfetti3D(origin, rainbow, Math.round(7 * mul), 10.5, 4.2);
         if (isBurst) {
-          const fwPos = trackPoint(course, (Math.random() - 0.5) * 10, isFinish ? LENGTH + 1 : 14, 9.5 + Math.random() * 4.5);
+          const fwPos = trackPoint(course, (Math.random() - 0.5) * 10, LENGTH + 1, 9.5 + Math.random() * 4.5);
           this.particles.emitFirework(fwPos, rainbow);
         }
       } else {
@@ -1686,26 +1657,24 @@ export class RaceEngine {
         const cyber = ['#00f5ff', '#ff2b9c', '#ffea54', '#ffffff'];
         this.particles.emitConfetti3D(origin, cyber, Math.round(7 * mul), 10.5, 4.4);
         if (isBurst) {
-          const fwPos = trackPoint(course, (Math.random() - 0.5) * 9, isFinish ? LENGTH + 1 : 14, 9.2 + Math.random() * 4.2);
+          const fwPos = trackPoint(course, (Math.random() - 0.5) * 9, LENGTH + 1, 9.2 + Math.random() * 4.2);
           this.particles.emitFirework(fwPos, cyber);
         }
       }
     };
 
     if (burst) {
-      emitAt(finishCenter, true, true);
-      if (showStartSalute) emitAt(startCenter, true, false);
+      emitAt(finishCenter, true);
       return;
     }
 
     this.finishFxTimer -= dt;
     if (this.finishFxTimer <= 0) {
       this.finishFxTimer = 0.24;
-      emitAt(finishCenter, false, true);
-      if (showStartSalute) emitAt(startCenter, false, false);
+      emitAt(finishCenter, false);
     }
 
-    // Periodic 3D sky fireworks over Finish Line (and Start Gate during opening 4s) on firework themes!
+    // Periodic 3D sky fireworks over Finish Line on firework themes!
     const hasFireworks =
       theme === 'desert' || theme === 'haunted' || theme === 'volcano' || theme === 'cosmic' || theme === 'grandprix';
     if (hasFireworks) {
@@ -1724,10 +1693,7 @@ export class RaceEngine {
                   : ['#00f5ff', '#ff2b9c', '#ffea54'];
         const fwFinish = trackPoint(course, (Math.random() - 0.5) * 10, LENGTH + (Math.random() - 0.4) * 6, 8.8 + Math.random() * 4.5);
         this.particles.emitFirework(fwFinish, pal);
-        if (showStartSalute) {
-          const fwStart = trackPoint(course, (Math.random() - 0.5) * 10, 12 + Math.random() * 6, 8.5 + Math.random() * 3.5);
-          this.particles.emitFirework(fwStart, pal);
-        }
+
       }
     }
   }
@@ -2000,7 +1966,7 @@ export class RaceEngine {
       rank: `${this.pickQuantity}위 지정 당첨`,
     };
 
-    const impactLeft = Math.max(0, this.impactEnd - this.realTime);
+    const impactLeft = this.tv.viewMode === 'wide' ? 0 : Math.max(0, this.impactEnd - this.realTime);
     const pipVisible = this.phase === 'running' && !!this.pipRacer && this.realTime < this.pipUntil && this.widthPx >= 820;
 
     const completedCount = this.racers.filter((r) => r.done > 0).length;

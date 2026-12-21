@@ -2,7 +2,7 @@ import type * as THREE from 'three';
 
 export type RacePhase = 'ready' | 'count' | 'running' | 'paused' | 'celebrating' | 'result';
 
-export type CameraViewMode = 'mixed' | 'third' | 'first';
+export type CameraViewMode = 'mixed' | 'third' | 'first' | 'wide';
 export type ThirdSubAngle = 'chase' | 'front' | 'drone';
 
 export type PickMode = 'first' | 'last' | 'one' | 'top' | 'lot' | 'rank';
@@ -25,6 +25,7 @@ export type CourseThemeType =
 export interface DriverProfile {
   id: number;
   species: string;
+  quote: string;
   finishName: string;
   livery: string;
   accent: string;

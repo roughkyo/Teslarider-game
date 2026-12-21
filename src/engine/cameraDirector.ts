@@ -126,6 +126,7 @@ function setDriverVisible(racer: RacerState, visible: boolean) {
 }
 
 export function getActiveCameraLabel(tv: CameraDirectorState): string {
+  if (tv.viewMode === 'wide') return '넓은 관전';
   if (tv.viewMode === 'first') return '1인칭 콕핏';
   if (tv.viewMode === 'third') {
     if (tv.thirdSubAngle === 'front') return '3인칭 · 정면 중계';
@@ -199,6 +200,9 @@ export function directCameraFrame(params: {
 
   if (ready || !active) {
     kind = 'grid';
+  } else if (tv.viewMode === 'wide') {
+    kind = 'wide';
+    if (phase === 'celebrating' || phase === 'result') hero = finishers[0] || active;
   } else if (spot !== null) {
     kind = 'front';
   } else if (phase === 'celebrating') {
@@ -240,7 +244,7 @@ export function directCameraFrame(params: {
   const cut =
     kind !== tv.shot ||
     (kind === 'line' && tv.subject !== hero) ||
-    (kind !== 'front' && kind !== 'grid' && kind !== 'pack' && kind !== 'fpv' && switchLane);
+    (kind !== 'wide' && kind !== 'front' && kind !== 'grid' && kind !== 'pack' && kind !== 'fpv' && switchLane);
   tv.subject = hero;
   if (cut) {
     tv.shot = kind;
@@ -332,7 +336,6 @@ export function directCameraFrame(params: {
 
     for (const node of trackGroup.children) {
       if (node.userData.rail) node.visible = true;
-      if (node.userData.finishPost) node.visible = true;
     }
     return { hero, kind, isFirstPerson: true };
   }
@@ -340,7 +343,8 @@ export function directCameraFrame(params: {
   // =========================================================================
   // 3RD-PERSON & FRONT BROADCAST CAMERA (Curved Track Aware via trackYaw!)
   // =========================================================================
-  const speedBoostFov = hero && !ready ? (hero.boost > 0 ? 8 : hero.miniBoost > 0 ? 4 : 0) : 0;
+  const spectator = kind === 'wide';
+  const speedBoostFov = hero && !ready && !spectator ? (hero.boost > 0 ? 8 : hero.miniBoost > 0 ? 4 : 0) : 0;
   const targetFov = (kind === 'chase' || kind === 'sprint' ? 50 : 46) + speedBoostFov;
   if (Math.abs(camera.fov - targetFov) > 0.05) {
     camera.fov += (targetFov - camera.fov) * (1 - Math.exp(-dt * 8));
@@ -348,13 +352,14 @@ export function directCameraFrame(params: {
   }
 
   const age = realTime - tv.since;
-  const wide = kind === 'grid' || kind === 'front' || kind === 'pack';
+  const wide = spectator || kind === 'grid' || kind === 'front' || kind === 'pack';
   const delta = kind === 'celebrate' ? clamp(1.25 - celebrate, 0, 1.25) : 0;
 
   if (spot !== null) {
     tv.focus = spot;
-  } else if (kind === 'front' && hero) {
-    tv.focus = tv.initial ? tv.focus + (hero.s - tv.focus) * (1 - Math.exp(-dt * 12)) : hero.s;
+  } else if ((spectator || kind === 'front') && hero) {
+    const follow = spectator ? 5 : 12;
+    tv.focus = tv.initial && !cut ? tv.focus + (hero.s - tv.focus) * (1 - Math.exp(-dt * follow)) : hero.s;
   }
 
   let s = spot !== null ? spot : wide || !hero ? tv.focus : hero.s;
@@ -372,7 +377,14 @@ export function directCameraFrame(params: {
   let minimum = 12.2;
   let roll = 0;
 
-  if (kind === 'grid') {
+  if (spectator) {
+    // Follow the road centre, independent of lane swaps, jumps and boosts.
+    angle = PI;
+    lift = 0.79;
+    span = 20;
+    minimum = 24;
+    up = 0.7;
+  } else if (kind === 'grid') {
     lift = 0.31;
     span = 10.6;
     up = 1.38;
@@ -460,7 +472,13 @@ export function directCameraFrame(params: {
   }
 
   // TRUE CURVED-TRACK ORIENTATION + User Left-Click Drag 360° Free Orbit + Mouse-Wheel Zoom!
-  const theta = angle + trackYaw(course, s) + tv.orbitYaw;
+  let yaw = trackYaw(course, s);
+  if (spectator) {
+    const from = trackFrame(course, s - 6);
+    const to = trackFrame(course, s + 6);
+    yaw = Math.atan2(to.x - from.x, to.z - from.z);
+  }
+  const theta = angle + yaw + tv.orbitYaw;
   const effLift = clamp(lift + tv.orbitPitch, 0.08, 0.94);
   const h = Math.max(span, minimum / aspect) * tv.userZoom;
   tv.camRange = h;
@@ -473,7 +491,7 @@ export function directCameraFrame(params: {
   const ground = trackHeight(course, s, lane);
   tv.eye.y = Math.max(tv.eye.y, ground + 1.55);
 
-  if (!reduceMotion && impactShakeLeft > 0) {
+  if (!spectator && !reduceMotion && impactShakeLeft > 0) {
     const k = impactShakeLeft * 0.3;
     tv.eye.x += (Math.random() - 0.5) * k;
     tv.eye.y += (Math.random() - 0.5) * k;
@@ -486,7 +504,7 @@ export function directCameraFrame(params: {
     tv.look.copy(tv.aim);
     tv.initial = true;
   } else {
-    const f = 1 - Math.exp(-dt * (userOrbiting ? 26 : kind === 'line' ? 20 : 12));
+    const f = 1 - Math.exp(-dt * (userOrbiting ? 26 : spectator ? 5 : kind === 'line' ? 20 : 12));
     camera.position.lerp(tv.eye, f);
     tv.look.lerp(tv.aim, f);
   }
@@ -497,7 +515,6 @@ export function directCameraFrame(params: {
 
   for (const node of trackGroup.children) {
     if (node.userData.rail) node.visible = true;
-    if (node.userData.finishPost) node.visible = !['line', 'celebrate'].includes(kind);
   }
 
   return { hero, kind, isFirstPerson: false };

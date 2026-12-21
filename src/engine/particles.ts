@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import type { CourseThemeType } from '@/types/game';
 
 interface SparkParticle {
   mesh: THREE.Object3D;
@@ -14,7 +15,8 @@ interface SparkParticle {
   baseOpacity: number;
   swayPhase?: number;
   swayAmp?: number;
-  kind: 'spark' | 'smoke' | 'ring' | 'vapor' | 'petal' | 'confetti' | 'snow' | 'firework';
+  theme?: CourseThemeType;
+  kind: 'opening' | 'spark' | 'smoke' | 'ring' | 'vapor' | 'petal' | 'confetti' | 'snow' | 'firework';
 }
 
 export class ParticleSystem {
@@ -57,6 +59,10 @@ export class ParticleSystem {
       ctx.beginPath();
       ctx.moveTo(32, 32);
       ctx.lineTo(32 + Math.cos(a) * 24, 32 + Math.sin(a) * 24);
+      for (const side of [-1, 1]) {
+        ctx.moveTo(32 + Math.cos(a) * 14, 32 + Math.sin(a) * 14);
+        ctx.lineTo(32 + Math.cos(a + side * 0.32) * 21, 32 + Math.sin(a + side * 0.32) * 21);
+      }
       ctx.stroke();
     }
     this.snowTex = new THREE.CanvasTexture(c);
@@ -130,6 +136,7 @@ export class ParticleSystem {
   public clear() {
     for (const p of this.pool) {
       this.group.remove(p.mesh);
+      p.mat.dispose();
     }
     this.pool = [];
   }
@@ -517,6 +524,92 @@ export class ParticleSystem {
   }
 
   // Theme-Specific 3D Celebration Emitters: Petals (꽃가루), Confetti (종이가루), Snowflakes (눈송이), Fireworks (폭죽)!
+  private startMaps = new Map<CourseThemeType, THREE.CanvasTexture>();
+
+  private startTexture(theme: CourseThemeType) {
+    const cached = this.startMaps.get(theme);
+    if (cached) return cached;
+    const c = document.createElement('canvas');
+    c.width = c.height = 128;
+    const g = c.getContext('2d')!;
+    // The forward tip is at the bottom of the sprite. The trail fades toward the top.
+    if (theme === 'cosmic' || theme === 'grandprix') {
+      const beam = g.createLinearGradient(0, 0, 0, 118);
+      beam.addColorStop(0, '#ffffff00');
+      beam.addColorStop(0.78, '#ffffffdd');
+      beam.addColorStop(1, '#ffffff');
+      g.strokeStyle = beam;
+      g.shadowColor = '#ffffff';
+      g.shadowBlur = 10;
+      g.lineWidth = theme === 'cosmic' ? 5 : 12;
+      g.beginPath(); g.moveTo(64, 1); g.lineTo(64, 114); g.stroke();
+      if (theme === 'cosmic') {
+        g.fillStyle = '#fff';
+        g.beginPath(); g.arc(64, 112, 10, 0, Math.PI * 2); g.fill();
+      }
+    } else if (theme === 'desert') {
+      g.fillStyle = '#fff';
+      for (let k = 0; k < 19; k++) {
+        const a = k * 2.4;
+        g.fillRect(60 + Math.cos(a) * k * 3, 60 + Math.sin(a) * k * 1.6, 9 - k * 0.25, 5);
+      }
+    } else {
+      const lava = theme === 'volcano';
+      const glow = g.createRadialGradient(64, 79, 2, 64, 79, 48);
+      glow.addColorStop(0, '#fff');
+      glow.addColorStop(0.27, lava ? '#fff18d' : '#befffa');
+      glow.addColorStop(0.54, lava ? '#ff6a09' : '#42f2cb');
+      glow.addColorStop(1, lava ? '#f91d0000' : '#772bff00');
+      g.fillStyle = glow; g.fillRect(0, 0, 128, 128);
+      const tail = g.createLinearGradient(0, 8, 0, 81);
+      tail.addColorStop(0, lava ? '#ff310000' : '#6c42ff00');
+      tail.addColorStop(1, lava ? '#ffce52' : '#d6fff4');
+      g.fillStyle = tail;
+      g.beginPath(); g.moveTo(44, 77); g.bezierCurveTo(21, 52, 89, 34, 57, 1);
+      g.bezierCurveTo(103, 48, 71, 47, 83, 78); g.closePath(); g.fill();
+    }
+    const map = new THREE.CanvasTexture(c);
+    map.colorSpace = THREE.SRGBColorSpace;
+    this.startMaps.set(theme, map);
+    return map;
+  }
+
+  public emitStart(theme: CourseThemeType, pos: THREE.Vector3, burst: boolean, yaw: number) {
+    if (this.pool.length >= 470) return;
+    if (theme === 'village') return this.emitPetals(pos, ['#ff82ad', '#ffe4ef', '#ffb2cd'], burst ? 23 : 6, 13);
+    if (theme === 'jungle') return this.emitConfetti3D(pos, ['#ffb408', '#ef435c', '#11dec2', '#7fff46'], burst ? 32 : 8, 14, burst ? 4.3 : 2);
+    if (theme === 'ice') return this.emitSnowflakes(pos, burst ? 24 : 8, 14);
+    const neon = theme === 'grandprix';
+    const meteor = theme === 'cosmic';
+    const sand = theme === 'desert';
+    const fire = theme === 'volcano';
+    const count = (burst ? 3 : 1) * (sand ? 5 : neon ? 4 : 2);
+    for (let j = 0; j < count; j++) {
+      const side = j % 2 ? -1 : 1;
+      const r = Math.random();
+      const tint = sand ? '#ffc254' : meteor ? (j % 2 ? '#97efff' : '#ffce83') : neon ? (j % 2 ? '#ff308c' : '#00f6ff') : '#ffffff';
+      const mat = new THREE.SpriteMaterial({ map: this.startTexture(theme), color: tint, transparent: true, depthWrite: false });
+      const sprite = new THREE.Sprite(mat);
+      const x = side * (2.4 + 4.3 * r);
+      const s = (Math.random() - 0.4) * 8;
+      const y = meteor ? 4 + r * 3 : fire ? 0.45 : sand ? 0.2 + r * 1.5 : 0.6 + r * 3;
+      sprite.position.copy(pos);
+      sprite.position.x += x * Math.cos(yaw) + s * Math.sin(yaw);
+      sprite.position.z += s * Math.cos(yaw) - x * Math.sin(yaw);
+      sprite.position.y += y;
+      const lateral = meteor ? -5 : sand ? 4.4 : side * (fire ? -1.1 : 0.32);
+      const rise = neon ? 7 : meteor ? -6 : fire ? 4.7 + r * 3.2 : sand ? 0.65 : 1.05;
+      const life = meteor || neon ? 1.04 : fire ? 1.5 : 2;
+      const size = meteor ? 2.25 : neon ? 1.48 : (sand ? 1.35 : 0.84) * (0.7 + r * 0.6);
+      sprite.scale.setScalar(size);
+      mat.rotation = meteor ? -0.69 : neon ? Math.PI : 0;
+      this.group.add(sprite);
+      this.pool.push({ mesh: sprite, mat, vx: lateral * Math.cos(yaw), vy: rise, vz: -lateral * Math.sin(yaw),
+        life, maxLife: life, gravity: fire ? 9.8 : 0, spin: r * 6, baseScale: size, baseOpacity: sand ? 0.87 : 1,
+        kind: 'opening', theme });
+    }
+  }
+
   public emitPetals(pos: THREE.Vector3, palette: string[], count = 6, spread = 4.5) {
     if (this.pool.length > 540) return;
     for (let i = 0; i < count; i++) {
@@ -736,7 +829,16 @@ export class ParticleSystem {
       p.mesh.position.x += p.vx * dt;
       p.mesh.position.y += p.vy * dt;
       p.mesh.position.z += p.vz * dt;
-      if (p.kind === 'ring') {
+      if (p.kind === 'opening') {
+        if (p.theme === 'haunted') {
+          p.mesh.position.x += Math.sin(this.elapsed * 4 + p.spin) * dt;
+          p.mesh.scale.setScalar(p.baseScale * (1 + 0.17 * Math.sin(this.elapsed * 7 + p.spin)));
+        } else if (p.theme === 'volcano') {
+          if (p.mat instanceof THREE.SpriteMaterial) p.mat.rotation = p.vy * 0.32;
+          p.mesh.scale.setScalar(p.baseScale * (1 - u * 0.44));
+        }
+        p.mat.opacity = p.baseOpacity * Math.min(1, (1 - u) * 3);
+      } else if (p.kind === 'ring') {
         const s = p.baseScale * (0.7 + u * 4.8);
         p.mesh.scale.set(s, s, 1);
         p.mat.opacity = (1 - u) * p.baseOpacity;

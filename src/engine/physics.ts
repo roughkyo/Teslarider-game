@@ -862,10 +862,10 @@ function resolveReverseGateContact(
       o.breakAnim = 0.001;
       a.hit = Math.max(a.hit, 0.68);
       a.v = a.v >= 0 ? Math.max(6.4, a.v * 0.84) : a.v * 0.8;
-      particles.emitBurst(hitPos, '#ff487a', 26, 8.2, 'spark');
+      particles.emitBurst(hitPos, '#ff7029', 26, 8.2, 'spark');
       particles.emitBurst(hitPos, '#1f2836', 18, 6.4, 'smoke');
       particles.emitBurst(hitPos, '#ffdf58', 14, 7.0, 'spark');
-      particles.emitShockwave(hitPos, '#ff4d79');
+      particles.emitShockwave(hitPos, '#ff812c');
       cb.onSfx('crashHeavy', 1.0, hero);
       if (hero) cb.onImpactShake(0.30, 'hit');
       announce(ctx, a, '💥 후진판 완전 파괴! 돌파!', 'attack', hero, true);
@@ -878,7 +878,7 @@ function resolveReverseGateContact(
     a.x = clamp(a.x + ct.nx * (ct.pen + 0.05), -wLim, wLim);
     a.s = clamp(a.s + ct.nz * (ct.pen + 0.05), 0, LENGTH - 0.01);
 
-    particles.emitBurst(hitPos, '#ff5c8a', 14, 6.2, 'spark');
+    particles.emitBurst(hitPos, '#77eaff', 14, 6.2, 'spark');
     particles.emitBurst(hitPos, '#ffdf58', 8, 5.0, 'spark');
 
     if (a.reverse > 0 || a.tornadoPushBack > 0) {
